@@ -255,8 +255,8 @@ elif mode == "Predict engagement from frames":
     )
 
     checkpoint_text = st.text_input(
-        "Model checkpoint",
-        value="models/best_model.pt",
+    "Model checkpoint",
+    value="models/full_data/best_model.pt",
     )
     input_text = st.text_input(
         "Extracted frame folder or single image",
