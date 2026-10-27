@@ -249,36 +249,44 @@ if mode == "Dashboard":
 elif mode == "Predict engagement from frames":
     st.markdown("### Run the trained engagement model")
     st.write(
-        "Provide a folder containing extracted JPG, JPEG, or PNG frames. "
-        "The model predicts each frame and averages their probabilities "
-        "to produce a simple folder-level estimate."
+        "Upload JPG, JPEG, or PNG frames. The model predicts each "
+        "frame and averages their probabilities to estimate engagement."
     )
 
     checkpoint_text = st.text_input(
-    "Model checkpoint",
-    value="models/full_data/best_model.pt",
-    )
-    input_text = st.text_input(
-        "Extracted frame folder or single image",
-        placeholder=r"D:\EngageGuardData\processed\daisee\test\5000441001.avi",
+        "Model checkpoint",
+        value="models/full_data/best_model.pt",
     )
 
-    st.caption(
-        "Use an extracted frame directory, not the original AVI video. "
-        "This prototype does not process raw videos in this screen."
+    uploaded_images = st.file_uploader(
+        "Upload extracted frames",
+        type=["jpg", "jpeg", "png"],
+        accept_multiple_files=True,
+        help="Upload one or more extracted video frames.",
     )
 
     if st.button("Run engagement prediction", type="primary"):
-        if not input_text.strip():
-            st.error("Enter a frame folder or image path.")
+        if not uploaded_images:
+            st.error("Upload at least one JPG or PNG image.")
         else:
             try:
+                from tempfile import TemporaryDirectory
+
                 with st.spinner("Loading model and analyzing images..."):
-                    result = predict_images(
-                        input_path=Path(input_text.strip()),
-                        checkpoint_path=Path(checkpoint_text.strip()),
-                        device="cpu",
-                    )
+                    with TemporaryDirectory() as temp_dir:
+                        temp_path = Path(temp_dir)
+
+                        for i, uploaded in enumerate(uploaded_images):
+                            safe_name = f"frame_{i:04d}{Path(uploaded.name).suffix.lower()}"
+                            (temp_path / safe_name).write_bytes(
+                                uploaded.getvalue()
+                            )
+
+                        result = predict_images(
+                            input_path=temp_path,
+                            checkpoint_path=Path(checkpoint_text.strip()),
+                            device="cpu",
+                        )
 
                 st.session_state["last_engageguard_prediction"] = result
 
@@ -319,6 +327,7 @@ elif mode == "Predict engagement from frames":
         )
 
         st.info(result["limitation"])
+
 
 # ---------------------------------------------------------------------
 # WORKSPACE 3: STUDENT BASELINE ANOMALY ANALYSIS
