@@ -19,3 +19,39 @@ models/*.pt
 !models/best_model.pt
 
 models/finetuned/
+
+# BEGIN EngageGuard local research exclusions
+/.venv*/
+/experiments/results/
+/models/**
+!/models/.gitkeep
+!/models/best_model.pt
+*.backup
+*.balanced_backup
+# END EngageGuard local research exclusions
+
+# Local meeting credentials and environment overrides
+*.dpapi
+.env
+.env.*
+
+# EngageGuard local artifacts
+.venv*/
+*.pyc
+!.env.example
+/outputs/
+/data/
+/*.zip
+*.pt
+*.pth
+*.ckpt
+/ui_backup*/
+/screen_share_backup*/
+/EngageGuard_UI_*/
+/EngageGuard_Shared_Invite_Patch/
+*.code_backup
+/app_final_v2_backup.py
+
+# Additional local backups
+*.bak
+/shared_invite_backup*/

@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "branch": "research/engageguard-v2",
+  "historical_test_already_accessed": true,
+  "application_checkpoint": "models/temporal_binary/best_binary_temporal_model.pt",
+  "reference_model": "experiments/results/fusion_nested_20261209_042035_105670/selected_model.joblib",
+  "fold_source": "experiments/results/dino_compare_20261208_170848_661321/fold_assignments.npz",
+  "next_direction": "behavior_specific_features",
+  "experiments": [
+    {
+      "path": "experiments/anomaly_hybrid.py",
+      "role": "archived_research",
+      "sha256": "338cd03a97abc80dda7243c24f431e40cb8ed51182dcc18babf3425e1af68589"
+    },
+    {
+      "path": "experiments/architecture_experiments.py",
+      "role": "compatibility_helper",
+      "sha256": "a9668d7e9e54880d0897f1fc9c8716c45aa9e92f7f1dc62b8a7ca13da289cd6c"
+    },
+    {
+      "path": "experiments/auxiliary_spatial.py",
+      "role": "archived_research",
+      "sha256": "2feba711175bd9844d2a57e5ec07e04f55753ebc140cfe73172a023491c1b62c"
+    },
+    {
+      "path": "experiments/cmose_grouped.py",
+      "role": "archived_research",
+      "sha256": "e2c9f4884daef19cf198f58a97bc53f398aa24450f91a38f1334fd8425788ea7"
+    },
+    {
+      "path": "experiments/continuous_capture.py",
+      "role": "retained_reference",
+      "sha256": "5e5e9d9361bfe938b18aa3fa6de5b12999891a2481ffc8b598ce9967bee82093"
+    },
+    {
+      "path": "experiments/dino_experiments.py",
+      "role": "compatibility_helper",
+      "sha256": "82b4d9eda109546fe782d0483eeffdb9e38b6bebd51f346122e913457712854a"
+    },
+    {
+      "path": "experiments/evaluate_deviations.py",
+      "role": "retained_reference",
+      "sha256": "caa669ae45e5c27b9b70b0fd9d76a167a1f458573385805fcb99d4b28b54c766"
+    },
+    {
+      "path": "experiments/feature_review_experiments.py",
+      "role": "archived_research",
+      "sha256": "39bd58625379c095ce6b67156a19eb48f04e8e43fd0da420408970f9c6d47588"
+    },
+    {
+      "path": "experiments/feature_review_experiments_fixed.py",
+      "role": "compatibility_helper",
+      "sha256": "b4be9cc5c4144debe75f1c2d2046ed09e136b392c0a8fbb0f3177bc72e30a514"
+    },
+    {
+      "path": "experiments/fusion_locked_evaluation.py",
+      "role": "retained_reference",
+      "sha256": "13a6febf742735252f54fcc17147aa0c9baf106ef73aa342e3ebb45463e96324"
+    },
+    {
+      "path": "experiments/fusion_nested_selection.py",
+      "role": "compatibility_helper",
+      "sha256": "3575942d247ce4fa41d41eb11420976a50a9509d85ab69dd67e83bb74f9cc681"
+    },
+    {
+      "path": "experiments/fusion_reliability.py",
+      "role": "retained_reference",
+      "sha256": "a655de9720afeb38339c7c52c220ba0f8190989804ec04332daa2de2c30939b4"
+    },
+    {
+      "path": "experiments/geometry_experiments.py",
+      "role": "compatibility_helper",
+      "sha256": "f35e95d916e93e5a1c23e5eaa68a65bc84e2f6792dd7132e198460054f872b91"
+    },
+    {
+      "path": "experiments/mc3_local_adaptation.py",
+      "role": "archived_research",
+      "sha256": "cb1661325dd5cb570e648141e61517a2e540e1ecef646b494680b005d347587c"
+    },
+    {
+      "path": "experiments/multitask_experiment.py",
+      "role": "archived_research",
+      "sha256": "449134f6393acb1f59efc896afa004ebcbcdb4e37fc0094bd3a6a18ccb5bfb9a"
+    },
+    {
+      "path": "experiments/ordinal_experiments.py",
+      "role": "archived_research",
+      "sha256": "a3f4adfc8693b8787b72d110b9a5e375dea43214e990636799002e06c3b914af"
+    },
+    {
+      "path": "experiments/prepare_raw_frames.py",
+      "role": "archived_research",
+      "sha256": "dee75cad27764496090a3e1d126528ea155866e19733324a731ab414e7033cbf"
+    },
+    {
+      "path": "experiments/raw_finetune.py",
+      "role": "archived_research",
+      "sha256": "e9813c04695a5ca88c0142cf02286a9372ba73f5b67ca877d2fedcad6a35a949"
+    },
+    {
+      "path": "experiments/residual_supcon_pilot.py",
+      "role": "archived_research",
+      "sha256": "884478ba981ff102bb3de0cb6f5e666b646fddd44280ae5c4d54775467f91752"
+    },
+    {
+      "path": "experiments/spatial_baselines.py",
+      "role": "archived_research",
+      "sha256": "39874a0bb32846a1d9a344f1b751209abf58af7f56d4f2d8452e2ed7d063f8ce"
+    },
+    {
+      "path": "experiments/temporal_experiments.py",
+      "role": "archived_research",
+      "sha256": "85a955d9e4ddbffcca0133225894c2d265b5608bb6113809ddb24a0947fd5931"
+    },
+    {
+      "path": "experiments/video_encoder_pilot.py",
+      "role": "compatibility_helper",
+      "sha256": "7fa5acc750fe342ce8758e8ce346d87bc74e31b1caedb5bb4b7520225663a777"
+    },
+    {
+      "path": "experiments/video_replay_benchmark.py",
+      "role": "retained_reference",
+      "sha256": "b808d1999a43d360b1af6dfabb93711fa3b82f521390948a41b98b37912d7431"
+    },
+    {
+      "path": "experiments/videomae_local_pilot.py",
+      "role": "archived_research",
+      "sha256": "8b4d97d8d43df67cb0738110eaddea7ab26f99bf183a106b373a8d257fb9ead4"
+    }
+  ],
+  "checkpoint_inventory": [
+    "models/.gitkeep",
+    "models/best_model.pt",
+    "models/clip_balanced/best_model.pt",
+    "models/clip_balanced/training_history.json",
+    "models/finetuned/best_model.pt",
+    "models/finetuned/training_history.json",
+    "models/full_data/best_model.pt",
+    "models/full_data/training_history.json",
+    "models/temporal_binary/best_binary_temporal_model.pt",
+    "models/temporal_binary/evaluation_report.json",
+    "models/temporal_binary/training_history.json",
+    "models/temporal_gru/best_temporal_model.pt",
+    "models/temporal_gru/evaluation_report.json",
+    "models/temporal_gru/training_history.json",
+    "models/training_history.json"
+  ],
+  "tracked_model_or_result_paths": [
+    "models/.gitkeep",
+    "models/best_model.pt",
+    "models/full_data/best_model.pt",
+    "models/full_data/training_history.json",
+    "models/training_history.json"
+  ]
+}
