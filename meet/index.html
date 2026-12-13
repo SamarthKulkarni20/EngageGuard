@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>EngageGuard Meet</title>
+<link rel="stylesheet" href="meet.css?v=9">
+<script defer src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.2/dist/livekit-client.umd.min.js">
+</script>
+<script defer src="meet.js?v=10">
+</script>
+<script defer src="ready.js?v=5">
+</script>
+</head>
+<body>
+<header>
+<div class="brand">
+<svg width="34" height="38" viewBox="0 0 40 44" aria-hidden="true">
+<path fill="#305947" d="M20 1 38 8v12Q37 35 20 43 3 35 2 20V8Z"/>
+<path fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M8 21h6l4-9 5 17 3-8h6"/>
+</svg>
+<strong>EngageGuard</strong>
+<small>Meet</small>
+</div>
+<span id="connection" class="pill">Offline</span>
+</header>
+<main>
+<section id="lobby" class="lobby">
+<div class="intro">
+<span class="eyebrow">Private research meeting</span>
+<h1>Before you join</h1>
+<p>You’ll join with your camera and microphone off. You can take part without giving permission for observation.</p>
+<svg class="illustration" viewBox="0 0 440 226" aria-hidden="true">
+<g fill="none" stroke="#98b39a" opacity=".38">
+<ellipse cx="220" cy="113" rx="210" ry="72" transform="rotate(-13 220 113)"/>
+<ellipse cx="220" cy="113" rx="210" ry="72" transform="rotate(13 220 113)"/>
+</g>
+<g transform="translate(49 35) rotate(-7 83 67)">
+<rect width="166" height="134" rx="22" fill="#e9b293"/>
+<path fill="#843f29" d="M34 134q0-45 49-45t49 45Z"/>
+<path fill="#ffbd91" d="M73 78v17q10 15 20 0V78Z"/>
+<rect x="57" y="30" width="52" height="57" rx="25" fill="#ffbd91"/>
+<path fill="#362f27" d="M55 61Q42 20 76 19q38-7 36 37l-13-14q-14 11-35 7l-5 13Z"/>
+<path stroke="#35271e" stroke-width="3.5" stroke-linecap="round" d="M75 59v2m18-2v2"/>
+<path d="M78 72q6 5 12 0" fill="none" stroke="#823e46" stroke-width="2"/>
+</g>
+<g transform="translate(225 59) rotate(7 83 67)">
+<rect width="166" height="134" rx="22" fill="#b3ccab"/>
+<path fill="#312821" d="M38 99Q48 84 47 57q0-40 36-40t36 40q0 28 12 42Z"/>
+<path fill="#fff3ce" d="M30 134q3-44 53-44t53 44Z"/>
+<path fill="#b76748" d="M73 78v17q10 15 20 0V78Z"/>
+<path fill="#cb7957" d="M57 55q17-4 25-20 8 14 27 20v5a26 27 0 1 1-52 0Z"/>
+<path stroke="#35271e" stroke-width="3.5" stroke-linecap="round" d="M73 59v2m19-2v2"/>
+<path d="M77 72q6 5 12 0" fill="none" stroke="#592938" stroke-width="2"/>
+</g>
+<circle cx="220" cy="114" r="31" fill="#fff"/>
+<path stroke="#305947" stroke-width="5" stroke-linecap="round" d="M204 112v4m8-11v18m8-26v34m8-24v14m8-10v6"/>
+<path fill="#ffe2a0" d="m315 5 5 15 15 5-15 5-5 15-5-15-15-5 15-5Z"/>
+<circle cx="94" cy="198" r="6" fill="#ebb47d"/>
+</svg>
+<div class="privacy">Media travels through LiveKit Cloud. EngageGuard does not save raw video.</div>
+</div>
+<form id="join-form" class="panel">
+
+<h2>Join the meeting</h2>
+<p id="join-hint">Enter the meeting code or open the shared student invitation.</p>
+<p id="egr-browser-warning" class="egr-help" role="status" hidden></p>
+<label>Display name (optional)<input id="display-name" maxlength="48" autocomplete="off"></label>
+<label id="code-label">Meeting code
+<input id="code" type="text" placeholder="Paste meeting code or invitation link" maxlength="2048" required autocomplete="off" spellcheck="false" autocapitalize="characters">
+</label>
+<details id="manual">
+<summary>Use a legacy invitation</summary>
+<label>Project WebSocket URL<input id="url" type="url" placeholder="wss://project.livekit.cloud" autocomplete="off"></label>
+<label>Participant access token<input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Room-specific token"></label>
+</details>
+<label class="check">
+<input id="adult" type="checkbox" required>
+<span>I am an adult volunteer and agree to join this controlled demonstration. Camera and microphone are optional.</span>
+</label>
+<button class="primary" id="join">Join meeting</button>
+<p class="fine">Share the student link only with invited classmates. If rejoining, ask the instructor for your private recovery code.</p>
+</form>
+</section>
+<section id="meeting" hidden>
+<div class="heading">
+<div>
+<span class="eyebrow">LIVE MEETING</span>
+<h1 id="room-title">Meeting room</h1>
+<p id="meeting-meta">Connected participants</p>
+</div>
+<span class="pill" id="count">0 participants</span>
+</div>
+<div class="workspace">
+<div id="egr-stage" class="egr-stage">
+<div class="egr-stage-head">
+<div>
+<strong>Participant video</strong>
+<small>Camera state is separate from observation permission</small>
+</div>
+<button type="button" id="egr-fullscreen" class="secondary">Fullscreen</button>
+</div>
+<div class="view-tools"><button id="focus" class="secondary" aria-pressed="false">Focus on instructor</button>
+<select id="feed" aria-label="Instructor feed" hidden><option value="auto">Presentation when available</option><option value="camera">Instructor camera</option></select>
+<button id="share" class="secondary" hidden>Share screen</button></div>
+<section id="spotlight" hidden aria-label="Instructor spotlight"><video id="focus-video" muted autoplay playsinline hidden></video><p id="focus-message" role="status"></p></section>
+<div id="tiles" class="tiles">
+</div>
+<div class="controls">
+<button id="mic" class="secondary">Microphone off</button>
+<button id="cam" class="secondary">Camera off</button>
+<button id="permission-shortcut" class="secondary">My observation permission</button>
+<button id="audio" class="secondary">Enable remote audio</button>
+<button id="leave" class="danger">Leave meeting</button>
+</div>
+</div>
+<aside class="panel side" id="permission-panel" tabindex="-1">
+<span class="eyebrow">SESSION CONTROLS</span>
+<h2>Observation permission</h2>
+<p id="consent-status" class="notice" role="status" aria-live="polite">Not granted</p>
+<p>If you opt in, the host’s computer analyses 10-second windows from your camera. Facial coefficients produce an uncalibrated score for review. It cannot establish attention or intent and must never be used for grading or discipline.</p>
+<p>The host saves derived observations on their laptop without raw frames. Withdrawing stops future analysis. Ask the host to delete earlier records.</p>
+<button id="allow" class="primary">Grant observation permission</button>
+<button id="withdraw" class="secondary" disabled>Withdraw permission & turn camera off</button>
+<hr>
+<h3>Participants</h3>
+<div id="roster">
+</div>
+<p class="fine">Only invitees should enter this room. Keep invitation links private.</p>
+</aside>
+</div>
+</section>
+<p id="status" role="status" aria-live="polite"></p>
+</main>
+<footer>EngageGuard Meet · Research prototype · Media transport powered by LiveKit</footer>
+</body>
+</html>

@@ -1,5 +1,7 @@
 # EngageGuard
 
+Double-click **Start EngageGuard.cmd** to open the private instructor workspace. Students use the separate meeting invitation. See the [application guide](docs/APPLICATION.md) and [final verification report](docs/FINAL_VERIFICATION.md). The sections below describe earlier research and dashboard development.
+
 College mini-project: a **student-conditioned engagement and integrity-risk analyzer** with an explainable instructor dashboard.
 
 The **instructor dashboard** (Section 2) runs now on deterministic synthetic demo data, or on an uploaded prediction-results CSV. The engagement **training pipeline** (Section 1) is still stubbed and has not been trained.
