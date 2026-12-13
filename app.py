@@ -1,4 +1,4 @@
-
+﻿from src.models.predict_temporal import predict_clip_temporal
 from pathlib import Path
 import json
 
@@ -18,9 +18,12 @@ from src.anomaly.student_baseline import score_against_student_baseline
 
 st.set_page_config(
     page_title="EngageGuard",
-    page_icon="📊",
+    page_icon="ðŸ“Š",
     layout="wide",
 )
+
+from EngageGuard_Host.access import require_instructor
+require_instructor()
 
 st.title("EngageGuard")
 st.subheader("Student Engagement and Review Dashboard")
@@ -49,7 +52,7 @@ if mode == "Dashboard":
     if source == "Synthetic demo data":
         df = make_demo_data()
         st.warning(
-            "DEMO MODE — SYNTHETIC DATA ONLY. These records are illustrative, "
+            "DEMO MODE â€” SYNTHETIC DATA ONLY. These records are illustrative, "
             "not predictions from a trained model or observations of actual students."
         )
     else:
@@ -247,22 +250,22 @@ if mode == "Dashboard":
 # WORKSPACE 2: REAL MODEL INFERENCE
 # ---------------------------------------------------------------------
 elif mode == "Predict engagement from frames":
-    st.markdown("### Run the trained engagement model")
+    st.markdown("### Run the trained temporal engagement model")
     st.write(
-        "Upload JPG, JPEG, or PNG frames. The model predicts each "
-        "frame and averages their probabilities to estimate engagement."
+        "Upload JPG, JPEG, or PNG frames. The model samples a fixed sequence "
+        "of frames, extracts MobileNetV2 features, and runs temporal Bi-GRU analysis."
     )
 
     checkpoint_text = st.text_input(
         "Model checkpoint",
-        value="models/full_data/best_model.pt",
+        value="models/temporal_binary/best_binary_temporal_model.pt",
     )
 
     uploaded_images = st.file_uploader(
         "Upload extracted frames",
         type=["jpg", "jpeg", "png"],
         accept_multiple_files=True,
-        help="Upload one or more extracted video frames.",
+        help="Upload extracted frames representing a video clip sequence.",
     )
 
     if st.button("Run engagement prediction", type="primary"):
@@ -271,20 +274,20 @@ elif mode == "Predict engagement from frames":
         else:
             try:
                 from tempfile import TemporaryDirectory
+                from src.models.predict_temporal import predict_clip_temporal
 
-                with st.spinner("Loading model and analyzing images..."):
+                with st.spinner("Loading temporal model and analyzing clip..."):
                     with TemporaryDirectory() as temp_dir:
                         temp_path = Path(temp_dir)
 
                         for i, uploaded in enumerate(uploaded_images):
-                            safe_name = f"frame_{i:04d}{Path(uploaded.name).suffix.lower()}"
-                            (temp_path / safe_name).write_bytes(
-                                uploaded.getvalue()
-                            )
+                            safe_name = f"frame_{i:06d}{Path(uploaded.name).suffix.lower()}"
+                            (temp_path / safe_name).write_bytes(uploaded.getvalue())
 
-                        result = predict_images(
-                            input_path=temp_path,
+                        result = predict_clip_temporal(
+                            frame_dir=temp_path,
                             checkpoint_path=Path(checkpoint_text.strip()),
+                            sequence_length=12,
                             device="cpu",
                         )
 
@@ -297,17 +300,17 @@ elif mode == "Predict engagement from frames":
 
     if result:
         st.divider()
-        st.markdown("### Prediction result")
+        st.markdown("### Temporal prediction result")
 
         a, b, c = st.columns(3)
-        a.metric("Frames processed", result["frames_processed"])
+        a.metric("Frames analyzed", result["frames_analyzed"])
         b.metric("Estimated engagement", result["predicted_engagement"])
-        c.metric("Aggregation", "Mean frame probabilities")
+        c.metric("Screening status", result["binary_status"])
 
         probabilities = pd.Series(
-            result["mean_probabilities"], name="Mean probability"
+            result["probabilities"], name="Class probability"
         )
-        st.markdown("#### Mean class probabilities")
+        st.markdown("#### Engagement class probabilities")
         st.bar_chart(probabilities)
         st.dataframe(
             probabilities.rename_axis("Engagement class").reset_index(),
@@ -315,20 +318,17 @@ elif mode == "Predict engagement from frames":
             width="stretch",
         )
 
-        st.markdown("#### Individual frame predictions")
-        frame_df = pd.DataFrame(result["frame_predictions"])
-        st.dataframe(frame_df, hide_index=True, width="stretch")
-
         st.download_button(
             "Download prediction JSON",
             json.dumps(result, indent=2),
-            "engageguard_prediction.json",
+            "engageguard_temporal_prediction.json",
             "application/json",
         )
 
-        st.info(result["limitation"])
-
-
+        st.info(
+            "Experimental temporal engagement estimate. "
+            "Flagged records require human review and are not definitive proof of misconduct."
+        )
 # ---------------------------------------------------------------------
 # WORKSPACE 3: STUDENT BASELINE ANOMALY ANALYSIS
 # ---------------------------------------------------------------------
@@ -491,3 +491,4 @@ st.caption(
     "flags require validation and human review. Neither is proof of cheating "
     "or misconduct."
 )
+
