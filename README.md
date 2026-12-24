@@ -1,6 +1,35 @@
 # EngageGuard
 
-Double-click **Start EngageGuard.cmd** to open the private instructor workspace. Students use the separate meeting invitation. See the [application guide](docs/APPLICATION.md) and [final verification report](docs/FINAL_VERIFICATION.md). The sections below describe earlier research and dashboard development.
+EngageGuard is a Windows instructor workspace for a controlled adult-volunteer demonstration. It combines a frozen engagement predictor, sampled visual measurements and optional meeting-page keyboard and sound reports. All observations require human interpretation. They cannot establish attention, intent or misconduct.
+
+## Start on the configured laptop
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\user\Desktop\EngageGuard'
+& '.\Start EngageGuard.cmd'
+```
+
+Leave the launcher open. It opens **Meetings** in the private workspace at loopback port 8541 using a single-use ticket. Students use the guest invitation. Only the guest gateway on 8765 is forwarded by the saved tunnel. End the meeting for everyone before closing the launcher.
+
+- [Demo and one-minute phone check](docs/DEMO_INSTRUCTIONS.md) · [First-time setup](docs/FIRST_TIME_SETUP.md) · [Application guide](docs/APPLICATION.md)
+- [Final system verification and benchmarks](docs/FINAL_SYSTEM_VERIFICATION.md) · [Release checklist and exact staging commands](docs/RELEASE_CHECKLIST.md)
+- [Research handover for the paper, project report and viva](docs/FINAL_RESEARCH_HANDOVER.md)
+- [Behavioural analysis](docs/BEHAVIOURAL_ANALYSIS.md) · [Guard verification](docs/GUARD_VERIFICATION.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
+
+The live model still uses 32 scheduled samples per ten seconds and requires 24 valid single-face detections. The independent visual clock targets 10 Hz and reports reduced coverage. Guard starts disabled and requires separate opt-ins. The instructor can acknowledge and review reports in **Live analytics** and export derived records under **Observed sessions**.
+
+The application uses three Python 3.11 environments, local frozen assets, LiveKit Cloud and the configured guest tunnel. The root requirements file belongs to the earlier research setup. Restore the versions and assets in the verification guide before using a new machine. Keep credentials, media, history, weights and research data out of release staging.
+
+## Research status
+
+The deployed model is logistic regression on 156 summaries of MediaPipe facial coefficients. Earlier recurrent networks and appearance-based fusion were experiments. The dense candidate passed the training-fold comparison and missed both validation advancement checks. The original test decoding audit failed. Report the later 1,784-clip results only as a secondary diagnostic. The [research handover](docs/FINAL_RESEARCH_HANDOVER.md) includes the evidence, comparison tables and uncertainty intervals.
+
+## Historical research notes
+
+<details>
+<summary>Original Stage 1 planning and dashboard setup</summary>
+
+These preserved notes describe an earlier stage. Use the guides above for the current application and verification status.
 
 College mini-project: a **student-conditioned engagement and integrity-risk analyzer** with an explainable instructor dashboard.
 
@@ -146,3 +175,5 @@ Place DAiSEE under `data/raw/daisee/` when you have it. Do not commit videos or 
 ## Google Colab (later)
 
 On Colab with a GPU, install the default CUDA PyTorch build from that environment instead of the `+cpu` pins in `requirements.txt`. Keep the rest of the scientific stack the same. Do not start a full training run until Stage 7 is implemented and the dataset is validated.
+
+</details>

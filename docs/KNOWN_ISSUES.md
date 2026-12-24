@@ -1,6 +1,8 @@
 ﻿# Known Issues
 
-## Current development checkpoint
+> See [final system verification](FINAL_SYSTEM_VERIFICATION.md) and [known limitations](KNOWN_LIMITATIONS.md) for current results and outstanding device checks.
+
+## Historical development checkpoint (superseded)
 
 - Instructor camera unavailable during recent local testing.
 - Camera and microphone instability during same-device testing.

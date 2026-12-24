@@ -34,9 +34,9 @@ The guest interface supports older direct-token links behind the legacy flow. Th
 | Same-computer conferencing | Valid LiveKit Cloud project and network access. Use separate browser profiles for separate seats. Even in this mode, media uses LiveKit Cloud. |
 | Guests on another laptop or phone | A public or privately reachable HTTPS origin with a browser-trusted certificate, forwarding to the host’s guest service. Each guest also needs access to LiveKit Cloud and the pinned CDN browser SDK. |
 
-The integration provides the guest server at **127.0.0.1:8765** while a meeting is running. Configure your own reverse proxy or HTTPS tunnel to forward the complete guest origin to that address, including **POST /join**. Enter the external origin, such as `https://meet.example.org/`, in Connection settings before starting the room. Use a dedicated origin without a path prefix, preserve the browser Origin header, disable caching and avoid logging request bodies or responses. Confirm DNS, HTTPS and media connectivity from the intended devices. No domain, proxy, tunnel, firewall change or public deployment is provisioned by the launcher.
+The integration provides the guest server at **127.0.0.1:8765** while a meeting is running, plus built-in tunnel management for **ngrok** (recommended free persistent dev domain), **Cloudflare Named Tunnel**, **Cloudflare Quick Tunnel** (temporary fallback), and **local-only** mode. Configure once under **Meetings → Connection settings** (see [FIRST_TIME_SETUP.md](FIRST_TIME_SETUP.md) and [INFRASTRUCTURE_UPDATE.md](INFRASTRUCTURE_UPDATE.md)). Every tunnel option forwards exclusively to `http://127.0.0.1:8765` (including **POST /join**, **POST /guard**, and **GET /health**). Do not forward Studio port **8541**, serve the repository, or expose the profile directory. A localhost link opened on a phone points to that phone.
 
-The guest service exposes only the four explicit Meet assets, the lobby and the code-exchange route. Do not forward the Studio port **8541**, serve the repository, or expose the profile directory. Publishing the static files alone cannot redeem managed codes. A localhost link opened on a phone points to that phone.
+The guest service exposes only the explicit Meet assets, the lobby, `GET /health`, `POST /join`, and `POST /guard`. Publishing the static files alone cannot redeem managed codes.
 
 ## Runtime and troubleshooting
 
@@ -65,7 +65,7 @@ node --test tests/meeting_client.test.js
 
 The tests exercise the original decision support and analyzer rules, the new Studio page, Windows DPAPI save/load/forget in a temporary profile, a real local HTTP code exchange with signed test JWTs, expiry and reuse, and room startup and shutdown with SDK doubles. Guest-handler tests exercise joining, camera independence, explicit permission grant, withdrawal and disconnection without accessing real devices. The frozen checkpoint was also verified in the existing scoring environment.
 
-See the [final verification and feature matrix](FINAL_VERIFICATION.md) for current results and outstanding limitations.
+See [final system verification](FINAL_SYSTEM_VERIFICATION.md) for the test record and [known limitations](KNOWN_LIMITATIONS.md) for outstanding checks.
 
 ## Presentation and history
 
@@ -81,3 +81,5 @@ From the project root in PowerShell, launch using either command:
     .\.venv\Scripts\python.exe -m EngageGuard_Host.launch
 
 End the meeting for everyone before closing the launcher window.
+
+For local camera replay, visual measurements, sound warnings and activity review, see [behavioural analysis](BEHAVIOURAL_ANALYSIS.md), [Guard verification](GUARD_VERIFICATION.md) and the [phone checklist](DEMO_INSTRUCTIONS.md).
