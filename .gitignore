@@ -55,3 +55,26 @@ models/finetuned/
 # Additional local backups
 *.bak
 /shared_invite_backup*/
+
+# Accidental redirected Git output and transient local work
+/ace*git grep --cached*
+*.tmp
+/.qa/
+/ngrok.yml
+/ngrok.yaml
+/.ngrok*/
+/.cloudflared/
+*.dpapi.*
+
+# Private audit notes with historical session identifiers
+/docs/FINAL_PROJECT_AUDIT.md
+/docs/OBSERVATION_RELIABILITY_AUDIT.md
+
+# Local recordings and private key containers
+*.webm
+*.mov
+*.mkv
+*.m4a
+*.wav
+*.pfx
+*.pem
