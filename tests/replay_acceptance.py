@@ -28,8 +28,10 @@ assert w.isOpened()
 for i in range(150):w.write(np.full((240,320,3),100+i%40,dtype=np.uint8))
 w.release()
 """
-        subprocess.run([ROOT/".venv-geometry/Scripts/python.exe","-c",generate,path],check=True)
+        subprocess.run([ROOT/".venv-geometry/Scripts/python.exe","-c",generate,path],check=True,timeout=30)
         batch=observe(source="video",path=path,mode="clip",windows=1,interval=10)
         row,=batch["records"]
         assert row["risk_score"] is None and row["status"]=="insufficient_observation"
+        assert all(row[key] is None for key in ("sampled_blink_events","yaw_deg","mean_head_angle_change_deg"))
+        assert "24 required" in row["reason"]
         print("Real replay completed with",row["valid_samples"],"valid facial samples and a null score.")

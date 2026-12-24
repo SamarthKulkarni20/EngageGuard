@@ -56,6 +56,9 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.profile = dummy()
         self.lobby = service.Lobby(self.profile, "eg-meet-0123456789ab", 2)
         self.an = Mock(stopped=False)
+        self.an.guard_status = {}
+        self.an.instances = {("P01", "instance"): "P01-01", ("P01", "s1"): "P01-02"}
+        self.grant = "a"*32
         self.an.current.return_value = None
         self.lobby.analyzer = self.an
         self.lobby.deadline = time.monotonic()+60
@@ -68,6 +71,126 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
     async def redeem(self, code, origin=store.LOCAL_BASE[:-1]):
         return await self.client.post("/join", headers={"Origin":origin}, json={"code":code})
 
+    async def monitor(self, headers, kind="keyboard_count", state="active", revision=1):
+        return await self.client.post("/guard", headers=headers, json={"grant": self.grant,
+            "kind":kind, "state":state, "revision":revision})
+
+    def report(self, kind="keyboard_count", value=3, threshold=0, event_id="b"*32):
+        return dict(kind=kind, value=value, threshold=threshold, id=event_id, revision=1, grant=self.grant)
+
+    async def test_guard_uses_issued_seat_and_current_permission(self):
+        response = await self.redeem(self.lobby.codes["P01"])
+        headers = {"Origin": store.LOCAL_BASE[:-1], "X-Guard-Session": response.headers["X-Guard-Session"]}
+        data = self.report("sustained_sound", -20, -30)
+        self.an.guard_events = []
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=data)).status,403)
+        person = Mock(identity="P01",sid="instance",attributes={service.engine.FLAG:"granted",service.engine.GUARD_GRANT:self.grant})
+        self.an.current.side_effect = lambda seat: person if seat=="P01" else None
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=dict(data,text="invalid"))).status,400)
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=data)).status,403)
+        self.assertEqual((await self.monitor(headers, "sustained_sound")).status,204)
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=data)).status,204)
+        self.assertEqual(self.an.guard_events[0]["participant"],"P01")
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=dict(data,id="d"*32))).status,429)
+        person.attributes = {service.engine.FLAG:"denied"}
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=data)).status,403)
+
+    async def test_guard_validation_auth_order_rollback_and_rotation(self):
+        response = await self.redeem(self.lobby.codes["P01"])
+        old_key = response.headers["X-Guard-Session"]
+        headers = {"Origin": store.LOCAL_BASE[:-1], "X-Guard-Session": old_key}
+        self.an.guard_events = []
+        # Unauthenticated malformed JSON is rejected with 403 before body parsing.
+        self.assertEqual((await self.client.post("/guard",
+            headers={"Origin": store.LOCAL_BASE[:-1], "Content-Type": "application/json"},
+            data="{broken")).status, 403)
+        person = Mock(identity="P01", sid="s1", attributes={service.engine.FLAG: "granted", service.engine.GUARD_GRANT:self.grant})
+        self.an.current.side_effect = lambda seat: person if seat == "P01" else None
+        for bad in (
+            {"kind": "keyboard_count", "value": 0, "threshold": 0},
+            {"kind": "keyboard_count", "value": 1001, "threshold": 0},
+            {"kind": "keyboard_count", "value": True, "threshold": 0},
+            {"kind": "keyboard_count", "value": 2, "threshold": -10},
+            {"kind": "sustained_sound", "value": -40, "threshold": -30},
+            {"kind": "sustained_sound", "value": 1, "threshold": -30},
+            {"kind": "sustained_sound", "value": -20, "threshold": -4},
+            {"kind": "sustained_sound", "value": -20, "threshold": -81},
+            {"kind": "other", "value": 1, "threshold": 0},
+        ):
+            self.assertEqual((await self.client.post("/guard", headers=headers, json=self.report(**bad))).status, 400)
+        self.assertEqual((await self.monitor(headers)).status,204)
+        # Hard save failure rolls back guard_events and returns 503.
+        self.an.save.side_effect = OSError("disk full")
+        self.assertEqual((await self.client.post("/guard", headers=headers,
+            json=self.report())).status, 503)
+        self.assertEqual(self.an.guard_events, [])
+        self.an.save.side_effect = None
+        # Valid event receives a unique id.
+        self.assertEqual((await self.client.post("/guard", headers=headers,
+            json=self.report())).status, 204)
+        self.assertTrue(self.an.guard_events[0].get("id"))
+        # Re-admission on the same seat rotates the Guard key.
+        self.an.current.side_effect = None
+        self.an.current.return_value = None
+        self.lobby.replace("P01")
+        fresh = await self.redeem(self.lobby.codes["P01"])
+        self.assertNotEqual(fresh.headers["X-Guard-Session"], old_key)
+        self.an.current.side_effect = lambda seat: person if seat == "P01" else None
+        self.assertEqual((await self.client.post("/guard", headers=headers,
+            json=self.report("sustained_sound",-20,-30,"c"*32))).status, 403)
+        # Capacity cap rejects beyond 4000 events.
+        self.an.guard_events = [{}] * 4000
+        new_headers = {"Origin": store.LOCAL_BASE[:-1], "X-Guard-Session": fresh.headers["X-Guard-Session"]}
+        self.assertEqual((await self.monitor(new_headers,"sustained_sound")).status,204)
+        self.assertEqual((await self.client.post("/guard", headers=new_headers,
+            json=self.report("sustained_sound",-20,-30,"c"*32))).status, 503)
+
+    async def activate_student(self):
+        response = await self.redeem(self.lobby.codes["P01"])
+        headers = {"Origin": store.LOCAL_BASE[:-1], "X-Guard-Session": response.headers["X-Guard-Session"]}
+        person = Mock(identity="P01", sid="s1", attributes={service.engine.FLAG:"granted", service.engine.GUARD_GRANT:self.grant})
+        self.an.current.side_effect = lambda seat: person if seat=="P01" else None
+        self.an.guard_events = []
+        self.assertEqual((await self.monitor(headers)).status, 204)
+        self.assertEqual(self.an.guard_events, [])
+        return headers, person
+
+    async def test_guard_ack_replay_and_payload_conflict(self):
+        headers, person = await self.activate_student()
+        for _ in range(2):
+            r = await self.client.post("/guard", headers=headers, json=self.report())
+            self.assertEqual(r.status, 204)
+            self.assertEqual(r.headers["X-Guard-Ack"], self.report()["id"])
+        self.assertEqual(len(self.an.guard_events), 1)
+        event = self.an.guard_events[0]
+        self.assertEqual(event["participant_instance"], "P01-02")
+        self.assertEqual(event["session_id"], self.lobby.name)
+        self.assertNotIn(self.grant, str(event))
+        self.assertEqual((await self.client.post("/guard", headers=headers, json=self.report(value=4))).status,409)
+
+    async def test_guard_revocation_regrant_reordering_and_replacement(self):
+        headers, person = await self.activate_student()
+        self.assertEqual((await self.monitor(headers, state="disabled", revision=2)).status,204)
+        self.assertEqual((await self.monitor(headers)).status,409)
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=self.report())).status,403)
+        person.attributes[service.engine.GUARD_GRANT] = "f"*32
+        self.assertEqual((await self.monitor(headers,revision=3)).status,403)
+        self.grant = "f"*32
+        person.sid = "new"
+        self.an.instances["P01", "new"]="P01-03"
+        self.assertEqual((await self.monitor(headers)).status,403)
+        self.assertFalse(self.an.guard_events)
+
+    async def test_guard_stale_heartbeat_and_snapshot_sharing_failure(self):
+        headers, person = await self.activate_student()
+        self.an.save.return_value = False
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=self.report())).status,503)
+        self.assertFalse(self.lobby.acknowledged)
+        self.assertFalse(self.an.guard_events)
+        key = ("P01", "keyboard_count")
+        self.lobby.monitoring[key] = self.grant, 1, "active", time.monotonic()-36
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=self.report())).status,403)
+
     async def test_lobby_and_single_use(self):
         for path in service.ASSETS:
             response = await self.client.get(path)
@@ -75,6 +198,9 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(self.profile["secret"], await response.text())
         for path in ("/.gitignore", "/outputs/", "/api/settings", "/app_final.py"):
             self.assertEqual((await self.client.get(path)).status, 404)
+        health = await self.client.get("/health")
+        self.assertEqual(health.status, 200)
+        self.assertEqual(await health.json(), {"service": "engageguard-meet", "status": "ok"})
         code = self.lobby.codes["P01"]
         self.assertEqual((await self.redeem(code,"https://other.example")).status,403)
         responses = await asyncio.gather(self.redeem(code), self.redeem(code))
@@ -176,6 +302,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.an.records = []
         self.an.run = AsyncMock(side_effect=asyncio.CancelledError)
         with (patch.object(service,"load_profile",return_value=self.profile),
+              patch.object(service,"load_tunnel_config",return_value={"provider":"local","domain":"","tunnel_name":"","executable":"","authtoken":"","cf_token":""}),
               patch.object(service,"listen"),
               patch.object(service.web,"TCPSite") as site,
               patch.object(service.engine,"worker",AsyncMock(return_value={"checkpoint_sha256":service.engine.CHECKPOINT})),
@@ -189,6 +316,59 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             close.assert_awaited_once()
             room.disconnect.assert_awaited_once()
             self.assertNotIn(self.profile["secret"], str(self.events.call_args_list))
+
+    async def test_session_with_dynamic_quick_tunnel_and_failure_cleanup(self):
+        room = Mock(disconnect=AsyncMock())
+        self.an.records = []
+        self.an.run = AsyncMock(side_effect=asyncio.CancelledError)
+        fake_tunnel = Mock()
+        fake_tunnel.start.return_value = True
+        fake_tunnel.status.return_value = {
+            "provider": "cloudflare_quick", "state": "ready",
+            "url": "https://dyn-test-123.trycloudflare.com/",
+            "error": None, "detail": "", "restarts": 0, "running": True,
+        }
+        with (patch.object(service, "load_profile", return_value=self.profile),
+              patch.object(service, "load_tunnel_config", return_value={"provider": "cloudflare_quick", "domain": "", "tunnel_name": "", "executable": "", "authtoken": "", "cf_token": ""}),
+              patch.object(service, "TunnelProcess", return_value=fake_tunnel),
+              patch.object(service, "listen"),
+              patch.object(service.web, "TCPSite") as site,
+              patch.object(service.engine, "worker", AsyncMock(return_value={"checkpoint_sha256": service.engine.CHECKPOINT})),
+              patch.object(service.engine, "connect_observer", AsyncMock(return_value=(room, self.an))),
+              patch.object(service, "close_cloud", AsyncMock(return_value=True))):
+            site.return_value.start = AsyncMock()
+            await service.run(2, 60, 15)
+            states = [c.args[0] for c in self.events.call_args_list]
+            self.assertEqual(states, ["checkpoint", "tunnel", "connection", "live", "closing", "ended"])
+            live_call = next(c for c in self.events.call_args_list if c.args[0] == "live")
+            self.assertEqual(live_call.kwargs["base"], "https://dyn-test-123.trycloudflare.com/")
+            self.assertEqual(live_call.kwargs["tunnel"]["state"], "ready")
+            fake_tunnel.stop.assert_called()
+
+        # Failed tunnel must not emit live/invitations or connect observer.
+        self.events.reset_mock()
+        bad_tunnel = Mock()
+        bad_tunnel.start.return_value = False
+        bad_tunnel.status.return_value = {
+            "provider": "ngrok", "state": "error", "url": None,
+            "error": "auth_failed", "detail": "ngrok authentication failed. authtoken=SECRET12345",
+            "restarts": 0, "running": False,
+        }
+        connect_mock = AsyncMock()
+        with (patch.object(service, "load_profile", return_value=self.profile),
+              patch.object(service, "load_tunnel_config", return_value={"provider": "ngrok", "domain": "https://demo.ngrok-free.dev/", "tunnel_name": "", "executable": "", "authtoken": "SECRET12345", "cf_token": ""}),
+              patch.object(service, "TunnelProcess", return_value=bad_tunnel),
+              patch.object(service, "listen"),
+              patch.object(service.web, "TCPSite") as site,
+              patch.object(service.engine, "worker", AsyncMock(return_value={"checkpoint_sha256": service.engine.CHECKPOINT})),
+              patch.object(service.engine, "connect_observer", connect_mock)):
+            site.return_value.start = AsyncMock()
+            await service.run(2, 60, 15)
+            states = [c.args[0] for c in self.events.call_args_list]
+            self.assertEqual(states, ["checkpoint", "tunnel", "closing", "tunnel_error"])
+            connect_mock.assert_not_awaited()
+            bad_tunnel.stop.assert_called()
+            self.assertNotIn("SECRET12345", str(self.events.call_args_list))
 
 
 class ProcessTests(unittest.TestCase):

@@ -77,3 +77,16 @@ def test_fixed_reference_survives_reload_and_isolated_delete(tmp_path, monkeypat
     assert not archive.approved("eg-meet-0123456789ac")
     archive.delete(room)
     assert not archive.approved(room)
+
+
+def test_guard_review_survives_new_archive_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(archive, "ROOT", tmp_path)
+    room="eg-meet-0123456789ab"
+    stamp=archive.now()
+    event=dict(at=stamp,participant="P01",kind="keyboard_count",value=3,review_status="Awaiting review")
+    archive.record_stage(room,"ended",stamp)
+    archive.write(tmp_path/"live_meetings",room,dict(room=room,records=[],guard_events=[event]))
+    archive.review_guard(room,stamp)
+    assert archive.guard_rows(archive.load(room)[2])[0]["review_status"]=="Reviewed"
+    archive.delete(room)
+    assert not (tmp_path/"guard_reviews"/(room+".json")).exists()

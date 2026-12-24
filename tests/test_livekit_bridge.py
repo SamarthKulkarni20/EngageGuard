@@ -5,7 +5,8 @@ from livekit_analyzer import Analyzer,FLAG,slot_for,pack_slots,blank,consent
 
 
 def test_slots_and_packet():
-    assert slot_for(0) is None and slot_for(10) is None
+    assert slot_for(0) == 0 and slot_for(10) is None
+    assert [slot_for((i+.1)*10/32) for i in range(32)]==list(range(32))
     assert [slot_for((i+.5)*10/32) for i in range(32)]==list(range(32))
     a=[None]*32;a[0]=(1,1,b'abcd');a[-1]=(1,2,b'12345678')
     hdr,raw=pack_slots(a).split(b'\n',1)
@@ -95,3 +96,18 @@ def test_final_snapshot_retries_windows_sharing_error(tmp_path, monkeypatch):
     analyzer.save()
     assert len(calls) == 2
     assert json.loads(analyzer.out.read_text())["active"] is False
+
+
+def test_visual_measurements_break_at_missing_samples():
+    from src.models.live_geometry_worker import visual_summary
+    names = ["eyeBlinkLeft", "eyeBlinkRight"]
+    eyes = [[0,0],[1,1],[0,0],[None,None],[1,1],[0,0]]
+    poses = [[0,0,0],[3,4,0],None,[30,0,0],None,None]
+    result = visual_summary(eyes,names,poses)
+    assert result["sampled_blink_events"] == 1
+    # Relative rotation for Ry(3) Rx(4), including the cross term.
+    import math
+    expected = 2 * math.degrees(math.acos(math.cos(math.radians(1.5))*math.cos(math.radians(2))))
+    assert math.isclose(result["mean_head_angle_change_deg"], expected)
+    assert result["yaw_deg"] == 30
+    assert visual_summary([[None,None]],names,[None])["sampled_blink_events"] is None

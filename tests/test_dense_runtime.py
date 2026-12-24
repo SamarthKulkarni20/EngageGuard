@@ -76,3 +76,30 @@ def test_replay_failure_preserves_slots():
     rows=list(video_windows(Cap(stop=50),CV,lambda i:[.1]*52,cfg))
     assert len(rows)==2 and rows[0]['missing_decode_slots']==list(range(16,32))
     assert rows[1]['missing_decode_slots']==list(range(32))
+
+
+def test_replay_shares_detections_and_bounds_long_clip():
+    for size in (100, 1000):
+        calls=[]
+        def detect(i):
+            calls.append(i)
+            return [i/size]*52
+        window, = video_windows(Cap(count=size),CV,detect,dict(mode="clip"))
+        assert len(window["sequence"])==32 and len(window["_times"])==100
+        assert len(calls)==len(set(calls))<=132
+        assert all(row[0]==int((i+.5)*size/32)/size for i,row in enumerate(window["sequence"]))
+
+
+def test_camera_incremental_grid_reuses_frames(monkeypatch):
+    import src.models.dense_worker as dense
+    from types import SimpleNamespace
+    ticks=iter([0]+[i/20 for i in range(201)])
+    monkeypatch.setattr(dense,"time",SimpleNamespace(monotonic=lambda:next(ticks),perf_counter=lambda:0))
+    camera=SimpleNamespace(read=lambda:(True,object()),isOpened=lambda:True)
+    calls=[]
+    def detect(frame):
+        calls.append(frame)
+        return [0.0]*52
+    row,=dense.camera_windows(camera,detect,dict(interval=10,windows=1))
+    assert len(row["sequence"])==32 and all(row["_visual"])
+    assert len(calls)==len(set(calls))<=132

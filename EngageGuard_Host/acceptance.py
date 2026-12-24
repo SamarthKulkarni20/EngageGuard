@@ -2,12 +2,16 @@
 import asyncio
 import contextlib
 import json
+import os
+import tempfile
+from pathlib import Path
 import sys
 import time
 import aiohttp
 from livekit import rtc
 from .host_support import LOCAL_BASE
-from livekit_analyzer import ROOT, FLAG
+from livekit_analyzer import FLAG
+from src.dashboard import archive
 
 
 async def main():
@@ -18,7 +22,7 @@ async def main():
         while line:=await proc.stdout.readline():
             if line.startswith(b"EG:"):
                 msg=json.loads(line[3:])
-                print(msg["state"],flush=True)
+                print(msg["state"],msg.get("error_code",""),flush=True)
                 await events.put(msg)
         await events.put({"state":"exit"})
     reader=asyncio.create_task(read())
@@ -43,7 +47,7 @@ async def main():
                     print("joined",seat,flush=True)
                 # Re-enter one departed seat using the host's actual replacement workflow.
                 await clients[2].disconnect()
-                path=ROOT/"outputs/live_meetings"/(event["room"]+".json")
+                path=archive.ROOT/"live_meetings"/(event["room"]+".json")
                 for _ in range(30):
                     if "P02" not in json.loads(path.read_text())["participants"]:
                         break
@@ -75,13 +79,18 @@ async def main():
             pump=asyncio.create_task(frames())
             try:
                 await clients[1].local_participant.set_attributes({FLAG:"granted"})
-                path=ROOT/"outputs/live_meetings"/(event["room"]+".json")
+                path=archive.ROOT/"live_meetings"/(event["room"]+".json")
                 for _ in range(50):
                     await asyncio.sleep(1)
                     doc=json.loads(path.read_text())
                     if doc["records"]: break
                 assert doc["records"] and all(r["student_id"]=="P01" for r in doc["records"])
-                print("Generated frame window:",doc["records"][0]["status"],flush=True)
+                row=doc["records"][0]
+                print("Generated frame window:",row["status"], row["received_samples"],
+                      row.get("behaviour_effective_hz"),flush=True)
+                assert row["received_samples"] >= 24 and row["valid_samples"] == 0
+                assert row["risk_score"] is None and row["sampled_blink_events"] is None
+                assert row["behaviour_samples"] > row["received_samples"]
                 await clients[1].local_participant.set_attributes({FLAG:"denied"})
                 for _ in range(10):
                     await asyncio.sleep(.5)
@@ -100,14 +109,18 @@ async def main():
             await asyncio.wait_for(proc.wait(),45)
         await reader
         if await_close:
-            outcome=json.loads((ROOT/"outputs/meeting_status"/(event["room"]+".json")).read_text())
+            outcome=json.loads((archive.ROOT/"meeting_status"/(event["room"]+".json")).read_text())
             assert outcome["state"]=="ended", outcome["state"]
         for c in clients:
-            await c.disconnect()
+            await asyncio.wait_for(c.disconnect(), 5)
 
 
 if __name__=="__main__":
-    try: asyncio.run(main())
+    try:
+        with tempfile.TemporaryDirectory(prefix="eg-qa-") as directory:
+            os.environ["ENGAGEGUARD_TEST_OUTPUT"]=directory
+            archive.ROOT=Path(directory)
+            asyncio.run(main())
     except Exception as exc:
         print("Acceptance did not complete:",type(exc).__name__)
         sys.exit(1)
