@@ -35,7 +35,7 @@ def consume(ticket):
         claim = path.with_suffix(".claimed")
         path.rename(claim)
         try:
-            return (0 <= time.time()-claim.stat().st_mtime < 120 and
+            return (-0.05 <= time.time()-claim.stat().st_mtime < 120 and
                     secrets.compare_digest(_dpapi(claim.read_bytes(), True), ticket.encode()))
         finally:
             claim.unlink(missing_ok=True)

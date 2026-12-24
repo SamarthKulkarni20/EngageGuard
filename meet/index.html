@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>EngageGuard Meet</title>
-<link rel="stylesheet" href="meet.css?v=9">
+<link rel="stylesheet" href="meet.css?v=10">
 <script defer src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.2/dist/livekit-client.umd.min.js">
 </script>
-<script defer src="meet.js?v=10">
+<script defer src="meet.js?v=12">
 </script>
 <script defer src="ready.js?v=5">
 </script>
@@ -119,12 +119,41 @@
 <span class="eyebrow">SESSION CONTROLS</span>
 <h2>Observation permission</h2>
 <p id="consent-status" class="notice" role="status" aria-live="polite">Not granted</p>
+<p id="camera-feedback" class="fine" role="status" aria-live="polite"></p>
 <p>If you opt in, the host’s computer analyses 10-second windows from your camera. Facial coefficients produce an uncalibrated score for review. It cannot establish attention or intent and must never be used for grading or discipline.</p>
 <p>The host saves derived observations on their laptop without raw frames. Withdrawing stops future analysis. Ask the host to delete earlier records.</p>
 <button id="allow" class="primary">Grant observation permission</button>
 <button id="withdraw" class="secondary" disabled>Withdraw permission & turn camera off</button>
 <hr>
-<h3>Participants</h3>
+<section id="clip-controls" hidden><h3>My camera replay</h3><p>Record up to 30 seconds of your own camera without audio. Playback stays in this tab and clears when you leave or withdraw permission.</p>
+<button id="clip-record" type="button" class="secondary">Record my camera</button>
+<button id="clip-stop" type="button" class="secondary" disabled>Stop recording</button>
+<video id="clip-preview" controls playsinline hidden></video></section>
+<fieldset id="guard-controls" hidden><legend>Optional Guard measurements</legend>
+<p>Guard shares monitoring status and only the measurements you enable. No text or audio goes into Guard reports. Your meeting microphone still sends audio to the room.</p>
+<label class="check"><input id="guard-keys" type="checkbox"> Share meeting-page keyboard counts every five seconds</label>
+<p id="key-status" role="status">Disabled</p>
+<div id="key-tools" hidden>
+<output id="key-total">0 activities</output>
+<label>On-screen keyboard activity
+<input id="key-pad" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Tap for keyboard"></label>
+<p class="fine">This pad counts edits without keeping text. Other text fields are excluded. Some mobile keyboards may send fewer events.</p>
+</div>
+<details><summary>Check keyboard locally</summary>
+<label>Try an edit here. This check stays on your device.
+<input id="key-check" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Local check only"></label>
+<output id="key-result">Waiting for an edit</output></details>
+<label class="check"><input id="guard-sound" type="checkbox"> Report five seconds of sustained sound from my enabled microphone</label>
+<p id="sound-status" role="status">Disabled</p>
+<label>Sound threshold (dBFS) <input id="guard-threshold" type="number" min="-80" max="-5" value="-30"></label>
+<div id="sound-tools" hidden>
+<output id="sound-reading">No measurement</output>
+<meter id="sound-meter" aria-label="Microphone level in dBFS" min="-90" max="0" value="-90"></meter>
+<progress id="sound-progress" aria-label="Sustained sound in seconds" value="0" max="5"></progress>
+<output id="sound-duration">0.0 / 5 s</output>
+<button id="sound-resume" class="secondary" type="button" hidden>Resume monitoring</button>
+</div>
+<p id="guard-feedback" role="status"></p></fieldset><h3>Participants</h3>
 <div id="roster">
 </div>
 <p class="fine">Only invitees should enter this room. Keep invitation links private.</p>

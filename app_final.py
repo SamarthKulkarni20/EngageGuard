@@ -83,6 +83,7 @@ def demo_result():
     return dict(records=rows,queue=q,baseline=b,source='video',mode='periodic',wall_seconds=None,worker_peak_rss_mib=None)
 
 import engageguard_ready as ui
+from engageguard_ready.monitoring import SIGNALS
 ui.apply()
 from EngageGuard_Host.access import require_instructor
 from src.dashboard import archive
@@ -223,6 +224,10 @@ else:
         render(panel('Frame coverage',f'{valid:,} valid samples of {total:,}','<div class="eg-progress"><div style="width:'+f'{100*valid/total:.2f}'+'%"></div></div><div class="eg-value">'+f'{valid/total:.1%}'+'</div>'))
         filter_value=st.radio('Filter observations',['All','Scored','Unavailable','Threshold alerts','Queued'],horizontal=True,key='eg_filter_history')
         table=df[['clip_id','window_start_sec','window_end_sec','valid_samples','risk_score','threshold_alert','review_rank','status']].copy()
+        for field in ('reason',*SIGNALS):
+            if field in df: table[field] = df[field]
+        if 'sampled_blink_events' in df:
+            st.caption('Sampled blinks can miss brief closures. Head angles (yaw, pitch, roll) show the final valid camera-relative pose per window. These measurements do not establish intent.')
         if filter_value=='Scored':table=table[table.risk_score.notna()]
         elif filter_value=='Unavailable':table=table[table.risk_score.isna()]
         elif filter_value=='Threshold alerts':table=table[table.threshold_alert.eq(True)]
@@ -256,6 +261,7 @@ else:
         st.subheader('Export session report')
         a,b=st.columns(2)
         a.download_button('Download JSON report',json.dumps(r,indent=2,allow_nan=False),'engageguard_observations.json','application/json',width='stretch')
-        b.download_button('Download CSV summary',df[['student_id','session_id','clip_id','window_start_sec','window_end_sec','valid_samples','risk_score','threshold_alert','review_rank','deviation_status']].to_csv(index=False),'engageguard_observations.csv','text/csv',width='stretch')
+        csv_cols=['student_id','session_id','clip_id','window_start_sec','window_end_sec','valid_samples','risk_score','threshold_alert','review_rank','deviation_status']+[c for c in ('reason',*SIGNALS) if c in df]
+        b.download_button('Download CSV summary',df[csv_cols].to_csv(index=False),'engageguard_observations.csv','text/csv',width='stretch')
 
 render('<div class="eg-footer">Uncalibrated scores support instructor review only. Never use for grading, discipline or automated decisions.<br>EngageGuard &nbsp;·&nbsp; Instructor Studio &nbsp;·&nbsp; Local research prototype &nbsp;·&nbsp; Consent-based observation</div>')

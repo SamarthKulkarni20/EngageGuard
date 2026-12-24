@@ -2,6 +2,7 @@ import json
 import pandas as pd
 import streamlit as st
 from src.dashboard import archive
+from engageguard_ready import monitoring
 from src.dashboard.live_records import summarize_room
 from src.models.dense_runtime import CHECKPOINT_SHA
 
@@ -48,9 +49,21 @@ def show():
         if any("cancelled" in e for e in events): reasons.add("Observation window cancelled")
         if not rows: reasons.add("No completed observation windows recorded")
         st.caption(" · ".join(sorted(str(v).replace("_"," ") for v in reasons if v)))
+    if doc.get("guard_events"):
+        st.subheader("Student-reported Guard activity")
+        doc["guard_events"] = archive.guard_rows(doc)
+        monitoring.timeline(doc, doc["guard_events"])
+        st.download_button("Export Guard reports CSV",pd.DataFrame(doc["guard_events"]).to_csv(index=False),
+                           key+"-guard.csv","text/csv",key="history_guard_csv")
+    if doc.get("guard_status"):
+        with st.expander("Last reported Guard status"):
+            st.dataframe([{"Participant": who, "Channel": kind, "State": info["state"].replace("_", " "),
+                           "Updated UTC": info["at"][:19], "Last active UTC": info.get("last_active_at", "")[:19]}
+                          for who, channels in doc["guard_status"].items() for kind, info in channels.items()],
+                         hide_index=True,width="stretch")
     if rows:
         df=pd.DataFrame(rows)
-        cols=[c for c in ("clip_id","status","reason","valid_samples","risk_score","review_rank","deviation_status","processing_seconds") if c in df]
+        cols=[c for c in ("clip_id","status","observation_state","reason","received_samples","valid_samples","camera_coverage","face_detection_coverage","source_resolution","risk_score","review_rank","deviation_status","processing_seconds","threshold_alert",*monitoring.SIGNALS) if c in df]
         st.dataframe(df[cols],hide_index=True,width="stretch")
         st.download_button("Export session CSV",df[cols].to_csv(index=False),key+".csv","text/csv",key="history_csv")
     st.download_button("Export session JSON",json.dumps(dict(doc,records=rows,queue=queue),allow_nan=False,indent=2),key+".json","application/json",key="history_json")

@@ -112,6 +112,10 @@ def observe(*, source='video', path=None, mode='periodic', interval=60, windows=
     for r in raw['windows']:
         seq=np.asarray(r['sequence'],dtype=np.float32)
         score=score_sequence(model,seq,config['names'])
+        if score['status']=='insufficient_observation':
+            lost=len(r.get('missing_decode_slots', []))
+            score['reason']=f"Only {score['valid_samples']} usable single-face samples (24 required)."
+            if lost: score['reason']+=f" {lost} scheduled samples could not be decoded."
         rows.append({k:v for k,v in r.items() if k!='sequence'} | score)
     return {'records':rows,'wall_seconds':time.perf_counter()-tick,'checkpoint_sha256':CHECKPOINT_SHA,
             'threshold_engaged':THRESHOLD,'score_is_calibrated':False,'source':source,'mode':mode,

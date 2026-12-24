@@ -5,12 +5,24 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 import uuid
 from threading import Lock
 
 REFERENCE_LOCK = Lock()
 
-ROOT = Path(__file__).resolve().parents[2] / "outputs"
+def output_root(project):
+    """Acceptance runs may redirect their own snapshots to a dedicated temp directory."""
+    isolated = os.environ.get("ENGAGEGUARD_TEST_OUTPUT")
+    if not isolated:
+        return project / "outputs"
+    path = Path(isolated).resolve(strict=True)
+    if path.parent != Path(tempfile.gettempdir()).resolve() or not path.name.startswith("eg-qa-"):
+        raise ValueError("Invalid isolated output directory")
+    return path
+
+
+ROOT = output_root(Path(__file__).resolve().parents[2])
 ID = re.compile(r"(?:eg-meet-[0-9a-f]{12}|local-[0-9a-f]{32})\Z")
 
 
@@ -67,6 +79,8 @@ def load(key):
                 raise ValueError("Invalid history file")
             if any(not isinstance(row,dict) for row in item.get("records",[])):
                 raise ValueError("Invalid record")
+            if "guard_events" in item and (not isinstance(item["guard_events"],list) or any(not isinstance(ev,dict) for ev in item["guard_events"])):
+                raise ValueError("Invalid guard event list")
             return item
         except FileNotFoundError:
             return {}
@@ -93,7 +107,7 @@ def delete(key):
     kind,state,doc=load(key)
     if state in ("Active","Starting","Interrupted or stale","Interrupted or unfinalized"):
         raise ValueError("Deletion requires a finalized session.")
-    for folder in ("local_sessions","live_meetings","meeting_status","live_references"):
+    for folder in ("local_sessions","live_meetings","meeting_status","live_references","guard_reviews"):
         (ROOT/folder/(key+".json")).unlink(missing_ok=True)
 
 
@@ -112,3 +126,71 @@ def approve(room, instance, reference):
         if instance in items: raise ValueError("This reference has already been approved")
         items[instance]=reference
         write(ROOT/"live_references",room,items)
+
+
+def _guard_entries(doc):
+    """Return (review_key, event) pairs with deterministic collision-free keys."""
+    counts = {}
+    entries = []
+    for event in doc.get("guard_events", []):
+        if isinstance(event.get("id"), str) and event["id"].strip():
+            key = "id:" + event["id"].strip()
+        else:
+            base = f"{event['at']}|{event.get('participant','')}|{event.get('kind','')}|{event.get('value','')}"
+            occ = counts.get(base, 0)
+            counts[base] = occ + 1
+            key = base if occ == 0 else f"{base}#{occ}"
+        entries.append((key, event))
+    return entries
+
+
+def _load_guard_reviews(room):
+    if not ID.fullmatch(room):
+        raise ValueError("Invalid room")
+    try:
+        reviews = json.loads((ROOT/"guard_reviews"/(room+".json")).read_text(encoding="utf-8"))
+        return reviews if isinstance(reviews, dict) else {}
+    except FileNotFoundError:
+        return {}
+
+
+def guard_rows(doc):
+    reviews = _load_guard_reviews(doc["room"])
+    return [dict(event, review_status=reviews.get(key, reviews.get(event["at"], event["review_status"])))
+            for key, event in _guard_entries(doc)]
+
+
+def guard_pending(doc):
+    """Return [(review_key, label)] for unreviewed Guard activity events."""
+    reviews = _load_guard_reviews(doc["room"])
+    items = []
+    for key, event in _guard_entries(doc):
+        status = reviews.get(key, reviews.get(event["at"], event["review_status"]))
+        if status != "Reviewed":
+            stamp = str(event.get("at", ""))[:19].replace("T", " ")
+            kind = "Sound warning" if event.get("kind") == "sustained_sound" else "Keyboard activity"
+            who = event.get("participant_instance") or event.get("participant", "?")
+            label = f"{stamp} UTC · {who} · {kind} · {event.get('value','')} · {status}"
+            items.append((key, label))
+    return items
+
+
+def review_guard(room, identifier, *, acknowledge=False):
+    with REFERENCE_LOCK:
+        _, _, doc = load(room)
+        reviews = _load_guard_reviews(room)
+        entries = _guard_entries(doc)
+        matched = [key for key, _ in entries if key == identifier]
+        if not matched:
+            by_time = [key for key, event in entries if event.get("at") == identifier]
+            if len(by_time) > 1:
+                raise ValueError("Ambiguous activity event timestamp; specify event key.")
+            matched = by_time
+        if not matched:
+            raise ValueError("Unknown activity event")
+        target = matched[0]
+        updated = dict(reviews)
+        if acknowledge and reviews.get(target) == "Reviewed":
+            raise ValueError("This report has already been reviewed")
+        updated[target] = "Acknowledged" if acknowledge else "Reviewed"
+        write(ROOT/"guard_reviews", room, updated)

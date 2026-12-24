@@ -1,7 +1,6 @@
 """EngageGuard Studio live room monitoring page; derived records only."""
 import datetime as dt
 import json
-from pathlib import Path
 import pandas as pd
 import streamlit as st
 from src.dashboard import archive
@@ -10,6 +9,7 @@ from src.models.dense_runtime import CHECKPOINT_SHA
 
 st.set_page_config(page_title='EngageGuard | Live Meeting',layout='wide')
 import engageguard_ready as ui
+from engageguard_ready import monitoring
 ui.apply()
 from EngageGuard_Host.access import require_instructor
 require_instructor()
@@ -18,7 +18,7 @@ with st.sidebar:
     st.html('<div class="eg-section">Room settings</div>')
 with st.container(key='studio_banner'):
     ui.title('Live analytics', 'Monitor participant permissions and review periodic observations.')
-root=Path(__file__).resolve().parents[1]/'outputs'/'live_meetings'
+root=archive.ROOT/'live_meetings'
 st.caption('Controlled adult-volunteer demonstration · Optional permission · Local derived observations only · Not for grading or discipline.')
 if 'live_approved' not in st.session_state:st.session_state.live_approved={}
 files=sorted(root.glob('eg-meet-*.json'),key=lambda x:x.stat().st_mtime,reverse=True)
@@ -51,18 +51,63 @@ def show():
     scored=sum(r['risk_score'] is not None for r in rows)
     cols=st.columns(4)
     for c,(label,value) in zip(cols,[('Students',len(doc['participants'])),('Permission granted',sum(v['permission'] for v in doc['participants'].values()) if active else '—'),('Scored observations',f'{scored}/{len(rows)}'),('Review queue',f'{q["selected_count"]}/{q["capacity"]}')]):c.metric(label,value)
+    monitoring.show(doc,rows,active)
     overview,review,history,behavior,events=st.tabs(ui.tabs('Connection log'))
     with overview:
-        st.subheader('Participant status')
+        st.subheader('Camera and connection details')
         updated = dt.datetime.fromisoformat(doc['updated_at']).astimezone(dt.timezone.utc)
         st.caption(updated.strftime('%d %b %Y · %H:%M:%S UTC') + (' · Live permissions' if active else ' · Last known permissions'))
         if not doc['participants']:
             st.info('No participants in this snapshot.')
         else:
-            st.dataframe(pd.DataFrame([{'Participant':k,'Instance':v.get('participant_instance','—'),'Observation permission':('Granted' if v['permission'] else 'Not granted') if active else 'Last seen: '+('Granted' if v['permission'] else 'Not granted'),'Analyzer video':'Ready' if v['camera_ready'] else ('Unavailable' if v['permission'] else 'Not subscribed')} for k,v in doc['participants'].items()]),hide_index=True,width='stretch')
+            STATE_LABELS = {
+                'permission_missing': 'Permission missing',
+                'waiting_for_camera': 'Waiting for camera',
+                'camera_unavailable': 'Camera unavailable',
+                'capturing': 'Capturing',
+                'queued': 'Queued',
+                'processing': 'Processing',
+                'complete_observation': 'Complete',
+                'partial_observation': 'Partial observation',
+                'insufficient_received_frames': 'Insufficient frames',
+                'insufficient_facial_detections': 'Insufficient faces',
+                'processing_failure': 'Processing failure',
+                'scored': 'Complete',
+                'insufficient_observation': 'Insufficient',
+            }
+            def _dash(v):
+                return '—' if v is None or v == '' else v
+            p_rows = []
+            for k, v in doc['participants'].items():
+                d = v.get('diagnostics') or {}
+                obs_state = d.get('observation_state')
+                res = d.get('detected_resolution')
+                proc_res = d.get('processed_resolution')
+                res_text = f'{res} → {proc_res}' if (res and proc_res and res != proc_res) else _dash(res)
+                rej_over = d.get('oversized_rejected')
+                rej_inv = d.get('invalid_frames')
+                rej_text = f'{rej_over}/{rej_inv}' if (rej_over is not None or rej_inv is not None) else '—'
+                prog = f"{d.get('progress_slots')}/32" if obs_state == 'capturing' and d.get('progress_slots') is not None else '—'
+                last_ok = str(d.get('last_success_at'))[:19].replace('T', ' ') + ' UTC' if d.get('last_success_at') else '—'
+                p_rows.append({
+                    'Participant': k,
+                    'Instance': v.get('participant_instance', '—'),
+                    'Permission': ('Granted' if v['permission'] else 'Not granted') if active else 'Last seen: ' + ('Granted' if v['permission'] else 'Not granted'),
+                    'Camera': _dash(d.get('camera_status') if d else ('ready' if v['camera_ready'] else ('unavailable' if v['permission'] else 'not_subscribed'))),
+                    'State': STATE_LABELS.get(obs_state, _dash(obs_state)),
+                    'Progress': prog,
+                    'Received': _dash(d.get('received_samples')),
+                    'Valid': _dash(d.get('valid_samples')),
+                    'Resolution': res_text,
+                    'Resized': _dash(d.get('resized_frames')) if d else '—',
+                    'Rejected (over/inv)': rej_text,
+                    'Last scored': last_ok,
+                    'Reason': _dash(d.get('last_reason')),
+                })
+            st.dataframe(pd.DataFrame(p_rows), hide_index=True, width='stretch')
         st.subheader('Observation score timeline')
         if scored:
-            df=pd.DataFrame(rows);df['risk_score']=pd.to_numeric(df['risk_score'],errors='coerce');st.line_chart(df.pivot(index='window_start_sec',columns='participant_instance',values='risk_score'), x_label='Window start (seconds)', y_label='Uncalibrated score')
+            df=pd.DataFrame(rows);df['risk_score']=pd.to_numeric(df['risk_score'],errors='coerce');st.line_chart(df.pivot_table(index='window_start_sec',columns='participant_instance',values='risk_score',aggfunc='last'), x_label='Window start (seconds)', y_label='Uncalibrated score')
         else:st.caption('No scored windows yet. Scoring requires optional observation permission and usable camera samples.')
         st.caption(f'10-second windows · {doc["interval_seconds"]}-second interval · Snapshot age {max(age,0):.1f}s')
     with review:
@@ -73,8 +118,12 @@ def show():
         else:st.caption('The queue uses floor(20% × completed windows). At least five windows are needed for one slot.')
     with history:
         if rows:
-            df=pd.DataFrame(rows);st.dataframe(df[['participant_instance','window_start_sec','received_samples','valid_samples','risk_score','threshold_alert','review_rank','status','deviation_status']],hide_index=True,width='stretch')
-            st.download_button('Export derived observation CSV',df[['participant_instance','session_id','window_start_sec','received_samples','valid_samples','risk_score','threshold_alert','review_rank','status','deviation_status']].to_csv(index=False),'live_observations.csv','text/csv')
+            df=pd.DataFrame(rows)
+            cols=['participant_instance','window_start_sec','observation_state','received_samples','valid_samples','camera_coverage','face_detection_coverage','source_resolution','no_face_samples','multiple_face_samples','resized_frames','oversized_rejected','invalid_frames','reason','risk_score','threshold_alert','review_rank','status','deviation_status',*monitoring.SIGNALS]
+            st.dataframe(df.reindex(columns=[c for c in cols if c in df or c in ('participant_instance','window_start_sec','received_samples','valid_samples','reason','risk_score','threshold_alert','review_rank','status','deviation_status')]),hide_index=True,width='stretch')
+            st.caption('Missing measurements stay blank (never zero). Engagement score stays blank below 24/32 valid single-face samples while independently valid visual counts remain visible. yaw_deg, pitch_deg and roll_deg are the final valid pose sample per window (camera-relative). Check the effective sample rate and valid eye time. Brief closures can be missed.')
+            export_cols=['participant_instance','session_id','window_start_sec','received_samples','valid_samples','risk_score','threshold_alert','review_rank','status','deviation_status']+[c for c in ('observation_state','camera_coverage','face_detection_coverage','source_resolution','processed_resolution','no_face_samples','multiple_face_samples','resized_frames','rotated_frames','oversized_rejected','invalid_frames','reason',*monitoring.SIGNALS) if c in df]
+            st.download_button('Export derived observation CSV',df[export_cols].to_csv(index=False),'live_observations.csv','text/csv')
         else:st.caption('Awaiting observations.')
     with behavior:
         st.caption('Separate personal reference channel. Each connection instance has its own reference; no reuse across rooms or reconnects.')

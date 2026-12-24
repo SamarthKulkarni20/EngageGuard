@@ -20,7 +20,9 @@ def summarize_room(doc,approved):
             if r['clip_id'] in ids:r['deviation_status']='approved_reference'
             if r['window_start_sec']<=cut:continue
             # Cancellation, missing observations, gaps, and consent changes reset streaks.
-            if last is not None and (r['capture_epoch']!=last['capture_epoch'] or r['window_start_sec']-last['window_start_sec']>doc['interval_seconds']+2):
+            gap_cur = r.get('scheduled_start_sec', r['window_start_sec'])
+            gap_prev = last.get('scheduled_start_sec', last['window_start_sec']) if last is not None else None
+            if last is not None and (r['capture_epoch']!=last['capture_epoch'] or gap_cur-gap_prev>doc['interval_seconds']+2):
                 sequence.append({});mapping.append(None)
             sequence.append(r['behavior'] if r['status']=='scored' else {});mapping.append(r);last=r
         out=analyze_deviations(historical,sequence,features=FEATURES,window=30,min_observations=10,threshold=3.5,consecutive=3)

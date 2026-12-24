@@ -4,6 +4,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -16,6 +17,8 @@ from livekit import api, rtc
 import livekit_analyzer as engine
 from .host_support import LOCAL_BASE, load_profile, validate_settings
 from .preferences import validate
+from .tunnel_config import load_config as load_tunnel_config
+from .tunnels import TunnelProcess, redact
 from src.dashboard import archive
 
 ASSETS = {"/": "index.html", "/index.html": "index.html", "/meet.js": "meet.js",
@@ -47,16 +50,29 @@ def signed(profile, room, identity, observer=False, display_name=""):
 
 class Lobby:
     """One shared student code and private single-use recovery/presenter codes."""
-    def __init__(self, profile, name, count):
+    def __init__(self, profile, name, count, public_base=None):
         self.profile, self.name = profile, name
-        self.origins = {LOCAL_BASE.rstrip("/"), profile["base"].rstrip("/")}
+        self.public_base = (public_base or profile["base"]).rstrip("/") + "/"
+        self.origins = {LOCAL_BASE.rstrip("/"), self.public_base.rstrip("/"), profile["base"].rstrip("/")}
+        self.tunnel_info = {"provider": "local", "state": "local", "url": self.public_base,
+                            "error": None, "detail": "", "restarts": 0, "running": False}
         self.codes = {f"P{i+1:02}": self.generate() for i in range(count)}
         self.codes["instructor"] = self.generate()
         self.codes["shared"] = self.generate()
+        self.guard_keys = {}
+        self.last_guard = {}
+        self.guard_bindings = {}
+        self.monitoring = {}
+        self.acknowledged = {}
         self.issued = set()
         self.shared_issued_at = {}
         self.analyzer = None
         self.deadline = 0
+
+    def set_public_origin(self, origin):
+        normalized = origin.rstrip("/") + "/"
+        self.public_base = normalized
+        self.origins.add(normalized.rstrip("/"))
 
     @staticmethod
     def generate():
@@ -68,6 +84,7 @@ class Lobby:
 
     def publish(self):
         emit("live", room=self.name, codes=self.codes, issued=sorted(self.issued),
+             base=self.public_base, tunnel=dict(self.tunnel_info),
              recovery_after={s: time.time()+max(0, t-time.monotonic())
                              for s,t in self.shared_issued_at.items()},
              expires=time.time()+max(0, self.deadline-time.monotonic()))
@@ -91,18 +108,21 @@ class Lobby:
     async def asset(self, request):
         return web.FileResponse(engine.ROOT / "meet" / ASSETS[request.path])
 
+    async def health(self, request):
+        return web.json_response({"service": "engageguard-meet", "status": "ok"})
+
     async def redeem(self, request):
         if (request.headers.get("Origin") not in self.origins or request.content_type != "application/json"
                 or request.headers.get("Content-Encoding")):
             raise web.HTTPForbidden()
+        if not self.active():
+            raise web.HTTPGone()
         try:
             data = await asyncio.wait_for(request.json(), 5)
         except (ValueError, TimeoutError):
             raise web.HTTPBadRequest() from None
         if not isinstance(data, dict) or not isinstance(data.get("code"), str):
             raise web.HTTPBadRequest()
-        if not self.active():
-            raise web.HTTPGone()
         code = data["code"].upper().replace("-", "").replace(" ", "")
         if len(code) != 16 or not code.isascii():
             raise web.HTTPForbidden()
@@ -122,7 +142,7 @@ class Lobby:
             self.issued.add(seat)
             self.shared_issued_at[seat] = time.monotonic() + 95
             self.publish()
-            return web.json_response({"url": self.profile["url"], "token": token})
+            return self.admission(seat, token)
         for seat, stored in self.codes.items():
             if seat == "shared":
                 continue
@@ -135,14 +155,116 @@ class Lobby:
                 if seat in self.shared_issued_at:
                     self.shared_issued_at[seat] = time.monotonic() + 95
                 self.publish()
-                return web.json_response({"url": self.profile["url"], "token": token})
+                return self.admission(seat, token)
         raise web.HTTPForbidden()
+
+    def admission(self, seat, token):
+        response = web.json_response({"url": self.profile["url"], "token": token})
+        if seat.startswith("P"):
+            self.guard_keys[seat] = secrets.token_urlsafe(32)
+            self.guard_bindings.pop(seat, None)
+            for kind in ("keyboard_count", "sustained_sound"):
+                self.monitoring.pop((seat, kind), None)
+                self.last_guard.pop((seat, kind), None)
+            response.headers["X-Guard-Session"] = self.guard_keys[seat]
+        return response
+
+    async def guard(self, request):
+        if request.headers.get("Origin") not in self.origins or request.content_type != "application/json" or request.headers.get("Content-Encoding"):
+            raise web.HTTPForbidden()
+        supplied = request.headers.get("X-Guard-Session", "")
+        if not supplied or not supplied.isascii() or not self.active():
+            raise web.HTTPForbidden()
+        seat = next((s for s,k in self.guard_keys.items() if secrets.compare_digest(k,supplied)), None)
+        participant = self.analyzer.current(seat) if seat else None
+        if not engine.consent(participant):
+            raise web.HTTPForbidden()
+        sid = participant.sid
+        grant = participant.attributes.get(engine.GUARD_GRANT)
+        try:
+            data = await asyncio.wait_for(request.json(), 3)
+        except (ValueError, TimeoutError):
+            raise web.HTTPBadRequest() from None
+        # The participant, permission and seat key can all change during the body read.
+        current = self.analyzer.current(seat)
+        if (not self.active() or not engine.consent(current) or current.sid != sid
+                or self.guard_bindings.get(seat, sid) != sid or supplied != self.guard_keys.get(seat)
+                or not isinstance(grant, str) or not re.fullmatch("[a-f0-9]{32}", grant)
+                or current.attributes.get(engine.GUARD_GRANT) != grant
+                or not isinstance(data, dict) or data.get("grant") != grant):
+            raise web.HTTPForbidden()
+        instance = self.analyzer.instances.get((seat, sid))
+        if not instance:
+            raise web.HTTPConflict()
+        self.guard_bindings[seat] = sid
+        kind = data.get("kind")
+        revision = data.get("revision")
+        if kind not in ("keyboard_count", "sustained_sound") or type(revision) is not int or not 1 <= revision <= 10**8:
+            raise web.HTTPBadRequest()
+        now = time.monotonic()
+        key = seat, kind
+        previous = self.monitoring.get(key)
+        if previous and previous[0] != grant:
+            previous = None
+        if set(data) == {"kind", "state", "revision", "grant"}:
+            state = data["state"]
+            if state not in ("disabled", "awaiting_permission", "active", "temporarily_unavailable",
+                             "unsupported", "delivery_failed", "disconnected"):
+                raise web.HTTPBadRequest()
+            if previous and (revision < previous[1] or (revision == previous[1] and state != previous[2])):
+                raise web.HTTPConflict()
+            # Heartbeats update freshness without creating activity or forcing disk writes.
+            self.monitoring[key] = grant, revision, state, now
+            status = self.analyzer.guard_status.setdefault(instance, {}).setdefault(kind, {})
+            status.update(state=state, at=engine.utc())
+            if state == "active":
+                status["last_active_at"] = status["at"]
+            return web.Response(status=204, headers={"X-Guard-Revision": str(revision)})
+        if set(data) != {"kind", "value", "threshold", "grant", "revision", "id"}:
+            raise web.HTTPBadRequest()
+        value, threshold, event_id = data["value"], data["threshold"], data["id"]
+        if (type(value) is not int or type(threshold) is not int or not isinstance(event_id, str)
+                or not re.fullmatch("[0-9a-f]{32}", event_id)):
+            raise web.HTTPBadRequest()
+        if not ((kind=="keyboard_count" and 0<value<=1000 and threshold==0) or
+                (kind=="sustained_sound" and -80<=threshold<=-5 and threshold<=value<=0)):
+            raise web.HTTPBadRequest()
+        if (not previous or previous[1] != revision or previous[2] not in ("active", "delivery_failed")
+                or now-previous[3] > 35):
+            raise web.HTTPForbidden()
+        # Duplicate acknowledgements bypass throttling, never live consent or payload validation.
+        fingerprint = (instance, grant, revision, kind, value, threshold)
+        ack = {"X-Guard-Ack": event_id}
+        if event_id in self.acknowledged:
+            if self.acknowledged[event_id] != fingerprint:
+                raise web.HTTPConflict()
+            return web.Response(status=204, headers=ack)
+        if now-self.last_guard.get(key, -100) < 4:
+            raise web.HTTPTooManyRequests()
+        if len(self.analyzer.guard_events) >= 4000:
+            raise web.HTTPServiceUnavailable()
+        event = dict(id=event_id, at=engine.utc(), participant=seat, instance=instance, participant_instance=instance,
+                     session_id=self.name, kind=kind, value=value, threshold=threshold, review_status="Awaiting review",
+                     reason="Meeting-page keyboard activity in the reporting interval" if kind=="keyboard_count"
+                     else "Microphone level at or above threshold for five seconds")
+        self.analyzer.guard_events.append(event)
+        try:
+            if self.analyzer.save() is False:
+                raise OSError("Snapshot replace failed")
+        except OSError:
+            self.analyzer.guard_events.pop()
+            raise web.HTTPServiceUnavailable() from None
+        self.last_guard[key] = now
+        self.acknowledged[event_id] = fingerprint
+        return web.Response(status=204, headers=ack)
 
     def application(self):
         app = web.Application(client_max_size=512)
         for route in ASSETS:
             app.router.add_get(route, self.asset)
+        app.router.add_get("/health", self.health)
         app.router.add_post("/join", self.redeem)
+        app.router.add_post("/guard", self.guard)
         app.on_response_prepare.append(headers)
         return app
 
@@ -174,7 +296,7 @@ async def close_cloud(profile, room, issued):
         return all(r is None for r in results)
 
 
-def listen(loop, task, lobby):
+def listen(loop, task, lobby, reconnect_cb=None):
     # EOF is also a stop request when Studio closes or its process exits.
     try:
         # Use an unbuffered handle so a blocked daemon reader cannot hold
@@ -189,6 +311,8 @@ def listen(loop, task, lobby):
                 loop.call_soon_threadsafe(lobby.shared_invite, True)
             if line.strip() == "REVOKE_SHARED":
                 loop.call_soon_threadsafe(lobby.shared_invite, False)
+            if line.strip() == "RECONNECT_TUNNEL" and reconnect_cb is not None:
+                loop.call_soon_threadsafe(reconnect_cb)
     finally:
         with contextlib.suppress(RuntimeError):
             loop.call_soon_threadsafe(task.cancel)
@@ -199,17 +323,63 @@ async def run(count, interval, minutes):
     validate(profile)
     validate_settings(profile["url"], profile["key"], profile["secret"],
                       profile["base"], count, interval, minutes)
+    tcfg = load_tunnel_config()
     name = "eg-meet-" + secrets.token_hex(6)
     started = archive.now()
-    archive.record_stage(name,"starting",started)
-    lobby = Lobby(profile, name, count)
+    archive.record_stage(name, "starting", started)
+    initial_base = (tcfg["domain"] if tcfg["provider"] in ("ngrok", "cloudflare_named") and tcfg["domain"]
+                    else profile["base"])
+    lobby = Lobby(profile, name, count, public_base=initial_base)
     server = web.AppRunner(lobby.application(), access_log=None)
-    room = analyzer = None
+    room = analyzer = tunnel = monitor_task = None
+    reconnect_lock = asyncio.Lock()
+    reconnect_task = None
+    last_reconnect = [0.0]
     stage = "lobby"
     result = "ended"
+    error_code = None
+    error_detail = ""
+    secrets_mask = (profile["key"], profile["secret"], tcfg.get("authtoken", ""), tcfg.get("cf_token", ""))
+
+    async def do_reconnect():
+        if tunnel is None or tcfg["provider"] == "local" or not lobby.active():
+            return
+        if reconnect_lock.locked() or time.monotonic() - last_reconnect[0] < 5:
+            return
+        async with reconnect_lock:
+            last_reconnect[0] = time.monotonic()
+            lobby.tunnel_info = dict(lobby.tunnel_info, state="connecting", error=None, detail="Reconnecting tunnel…")
+            lobby.publish()
+            await asyncio.to_thread(tunnel.stop)
+            if not lobby.active():
+                return
+            ok = await asyncio.to_thread(tunnel.start, timeout=35, retries=2)
+            if not lobby.active():
+                return
+            st = tunnel.status()
+            if ok and st.get("url"):
+                lobby.set_public_origin(st["url"])
+            lobby.tunnel_info = st
+            lobby.publish()
+
+    def schedule_reconnect():
+        nonlocal reconnect_task
+        if (lobby.active() and tcfg["provider"] != "local"
+                and (reconnect_task is None or reconnect_task.done())):
+            reconnect_task = asyncio.create_task(do_reconnect())
+
+    async def monitor_tunnel():
+        last_state = lobby.tunnel_info.get("state")
+        while lobby.active() and tunnel is not None:
+            await asyncio.sleep(2)
+            st = tunnel.status()
+            if st.get("state") != last_state:
+                last_state = st.get("state")
+                lobby.tunnel_info = st
+                lobby.publish()
 
     async def observe():
-        nonlocal stage, room, analyzer
+        nonlocal stage, room, analyzer, tunnel, monitor_task, error_code, error_detail
         await server.setup()
         await web.TCPSite(server, "127.0.0.1", urlsplit(LOCAL_BASE).port).start()
         stage = "checkpoint"
@@ -218,25 +388,39 @@ async def run(count, interval, minutes):
                                      b'{"verify_only":true}', timeout=60)
         if report.get("checkpoint_sha256") != engine.CHECKPOINT:
             raise ValueError()
+        if tcfg["provider"] != "local":
+            stage = "tunnel"
+            emit("tunnel", tunnel={"provider": tcfg["provider"], "state": "connecting", "url": tcfg.get("domain") or None})
+            tunnel = TunnelProcess(tcfg)
+            ok = await asyncio.to_thread(tunnel.start, timeout=35, retries=2)
+            st = tunnel.status()
+            if not ok or not st.get("url"):
+                error_code = st.get("error") or "tunnel_error"
+                error_detail = redact(st.get("detail") or "Could not establish public tunnel.", secrets_mask)
+                raise RuntimeError("tunnel_failed")
+            lobby.set_public_origin(st["url"])
+            lobby.tunnel_info = st
         stage = "connection"
         emit(stage, room=name)
         token = signed(profile, name, "engageguard-observer", observer=True)
         room, analyzer = await engine.connect_observer(rtc, profile["url"], token, name,
-                                                      interval, minutes*60)
+                                                       interval, minutes*60)
         stage = "analysis"
         analyzer.start, analyzer.started_at = time.monotonic(), engine.utc()
         lobby.deadline = analyzer.start + minutes*60
         lobby.analyzer = analyzer
         analyzer.save()
-        archive.record_stage(name,"running",started)
+        archive.record_stage(name, "running", started)
         lobby.publish()
+        if tunnel is not None:
+            monitor_task = asyncio.create_task(monitor_tunnel())
         await analyzer.run()
         if time.monotonic() < lobby.deadline and len(analyzer.records) < 120:
             return "interrupted"
         return "completed"
 
     task = asyncio.create_task(observe())
-    threading.Thread(target=listen, args=(asyncio.get_running_loop(), task, lobby),
+    threading.Thread(target=listen, args=(asyncio.get_running_loop(), task, lobby, schedule_reconnect),
                      daemon=True).start()
     try:
         result = await task
@@ -247,7 +431,20 @@ async def run(count, interval, minutes):
     finally:
         lobby.deadline = 0
         lobby.codes.clear()
+        lobby.guard_keys.clear()
         emit("closing")
+        if tunnel is not None:
+            tunnel.cancel_pending()
+        if reconnect_task is not None:
+            reconnect_task.cancel()
+            await asyncio.gather(reconnect_task, return_exceptions=True)
+        if monitor_task is not None:
+            monitor_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await monitor_task
+        if tunnel is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(tunnel.stop)
         if analyzer is not None:
             analyzer.stop()
             try:
@@ -264,8 +461,13 @@ async def run(count, interval, minutes):
                 result = "cleanup_error"
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(room.disconnect(), 5)
-        archive.record_stage(name,result,started)
-        emit(result)
+        archive.record_stage(name, result, started)
+        extra = {}
+        if error_code:
+            extra["error_code"] = error_code
+        if error_detail:
+            extra["error_detail"] = redact(error_detail, secrets_mask)
+        emit(result, **extra)
 
 
 if __name__ == "__main__":

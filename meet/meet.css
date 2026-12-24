@@ -84,6 +84,23 @@ hr{border:none;border-top:1px solid var(--line);margin:22px 0}
 #meeting:fullscreen.focused #spotlight{height:calc(100dvh - 225px)}
 .focused .heading{padding:10px 0}.focused .heading h1{font-size:20px}.focused .heading p,.focused .heading .eyebrow{display:none}
 
+#clip-preview{max-width:100%}
+#guard-controls{min-width:0;margin:20px 0 8px;padding:12px 14px;border:1px solid var(--line);border-radius:8px}
+#guard-controls legend{font-weight:650;color:var(--ink)}
+#guard-controls :is(p,output,summary){font-size:13px;line-height:1.45}
+#guard-controls summary{cursor:pointer;color:#305947;margin:10px 0}
+#guard-controls output{display:block;color:#305947;font-variant-numeric:tabular-nums}
+#guard-controls :is(meter,progress){display:block;accent-color:#305947;width:100%;height:10px;margin:7px 0}
+#guard-controls input[type=number]{width:100%;padding:7px}
+#guard-controls [data-error=true],#guard-feedback{color:#934421}
+#guard-feedback:empty{display:none}
+@media(max-width:740px){
+  .workspace{grid-template-columns:minmax(0,1fr)}
+  .egr-stage,.side,.tile{min-width:0}
+  .tile{min-height:0;width:100%}
+  .view-tools select{max-width:100%}
+  #guard-controls input:not([type=checkbox]){font-size:16px}
+}
 #meeting.expanded{position:fixed;inset:0;z-index:20;overflow:auto;background:#faf9f5;padding:0 2vw 16px}
 @media(min-width:900px){#meeting:is(.expanded,:fullscreen).focused .heading{display:none}
 #meeting:is(.expanded,:fullscreen).focused #spotlight{height:calc(100dvh - 179px)}}

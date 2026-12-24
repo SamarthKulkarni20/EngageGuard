@@ -102,7 +102,7 @@ class HostApp:
         ttk.Label(right,textvariable=self.notice,style='Muted.TLabel',wraplength=355).pack(anchor='w',pady=(10,8))
         ttk.Label(right,text='Each private link pre-fills its own participant token. Guests do not need your API key or secret. Share each link with one consenting adult only.',style='Muted.TLabel',wraplength=355).pack(anchor='w')
         self.stop_btn=ttk.Button(right,text='Stop analyzer',command=self.stop,state='disabled');self.stop_btn.pack(fill='x',side='bottom',pady=(5,0))
-        ttk.Button(right,text='Open Studio (if running)',command=lambda:webbrowser.open('http://127.0.0.1:8501/')).pack(fill='x',side='bottom')
+        ttk.Button(right,text='Open Studio (if running)',command=lambda:webbrowser.open('http://127.0.0.1:8541/')).pack(fill='x',side='bottom')
         tk.Label(self.root,text='Private host utility  •  Observation permission remains optional  •  Stopping analysis does not disconnect guests',bg=BG,fg=MUTED,font=('Segoe UI',9),pady=6).pack(fill='x')
 
     def settings(self):
