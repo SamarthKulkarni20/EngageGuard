@@ -10,7 +10,8 @@ const flag = 'eg_observation_consent_v2';
 
 function guest(options = {}) {
     const elements = new Map(), rooms = [], attributes = [], media = [], requests = [], intervals = [], winListeners = {}, revoked = [];
-    let nowMs = 10000;
+    let nowMs = 10000, wallOffset=0;
+    const docEvents={};
     let audioSamples = () => 0;
     let audioCtxs = [];
     let failAudioResume = !!options.failAudioResume;
@@ -35,15 +36,16 @@ function guest(options = {}) {
     el('meeting').hidden=true;
     el('connection').textContent='Offline';
     el('guard-threshold').value='-30';
-    const document={getElementById:el,createElement:()=>new Element(),body:new Element(),hidden:false};
+    const document={getElementById:el,createElement:()=>new Element(),body:new Element(),hidden:false,addEventListener:(name,fn)=>{docEvents[name]=fn;}};
     class Room {
-        constructor(){
+        constructor(config){
+            this.config=config;
             rooms.push(this);
             this.events={};
             this.remoteParticipants=new Map();
             this.name='local-test';
             this.localParticipant={
-                identity:options.identity || 'P01', attributes:{},
+                identity:options.identity || 'P01', sid:'original',attributes:{},
                 getTrackPublication:src=>src==='microphone'?pubMic:src==='camera'&&this.localParticipant.isCameraEnabled?{track:{mediaStreamTrack:camTrack,attach(){},detach(){}}}:null,
                 setScreenShareEnabled:async on=>{media.push(['screen',on]);this.localParticipant.isScreenShareEnabled=on;},
                 setAttributes:async fields=>{
@@ -51,7 +53,10 @@ function guest(options = {}) {
                     if (options.failGrant && fields[flag]==='granted') throw Error('offline');
                     this.localParticipant.attributes=fields;
                 },
-                setCameraEnabled:async on=>{media.push(['camera',on]);this.localParticipant.isCameraEnabled=on;},
+                setCameraEnabled:async (on,capture,publish)=>{
+                    this.cameraOptions={capture,publish};
+                    media.push(['camera',on]);this.localParticipant.isCameraEnabled=on;
+                },
                 setMicrophoneEnabled:async on=>{
                     media.push(['mic',on]);this.localParticipant.isMicrophoneEnabled=on;
                     pubMic = on ? {isMuted:false,track:{mediaStreamTrack:micTrack,attach(){},detach(){}}} : null;
@@ -69,8 +74,8 @@ function guest(options = {}) {
         async resume(){if(options.resumeGate)await options.resumeGate;if(failAudioResume)throw Error('blocked');}
         async close(){this.closed=true;this.state='closed';}
     }
-    const sdk={Room,RoomEvent:{Disconnected:'disconnected',Reconnecting:'reconnecting'},
-        Track:{Source:{Camera:'camera', Microphone:'microphone'}}};
+    const sdk={Room,RoomEvent:{Disconnected:'disconnected',Reconnecting:'reconnecting',SignalReconnecting:'signal',Reconnected:'reconnected'},
+        Track:{Source:{Camera:'camera', Microphone:'microphone', ScreenShare:'screen'}}};
     let scrubbed=false;
     const context={document,window:{isSecureContext:true,LivekitClient:sdk,addEventListener(n,cb){winListeners[n]=cb;}},
         LivekitClient:sdk,history:{replaceState(){scrubbed=true;}},
@@ -78,7 +83,7 @@ function guest(options = {}) {
         AudioContext,MediaStream:class{constructor(t){this.t=t;}},Float32Array,
         performance:{now:()=>nowMs},
         URL:Object.assign(class extends URL{},{revokeObjectURL:u=>revoked.push(u),createObjectURL:()=>'blob:test'}),
-        URLSearchParams,AbortSignal,AbortController,Date,setTimeout,clearTimeout,queueMicrotask,
+        URLSearchParams,AbortSignal,AbortController,Date:class extends Date{static now(){return 1700000000000+nowMs+wallOffset;}},setTimeout,clearTimeout,queueMicrotask,
         crypto:require('node:crypto').webcrypto,KeyboardEvent:class{},InputEvent:class{},
         setInterval:cb=>{intervals.push(cb);return intervals.length;},clearInterval(){},
         fetch:async (url,init)=>{
@@ -95,7 +100,8 @@ function guest(options = {}) {
     }
     vm.runInNewContext(source,context);
     return {el,rooms,media,attributes,requests,scrubbed,document,winListeners,audioCtxs,revoked,
-        setNow:v=>{nowMs=v;},setSamples:fn=>{audioSamples=fn;},
+        visibility:hidden=>{document.hidden=hidden;docEvents.visibilitychange();},
+        changeWall:v=>{wallOffset+=v;},setNow:v=>{nowMs=v;},setSamples:fn=>{audioSamples=fn;},
         muteTrack:v=>{micTrack.muted=v;},setMicTrack:t=>{micTrack=t;if(pubMic)pubMic.track.mediaStreamTrack=t;},
         tick:()=>{for(const cb of intervals)cb();},
         join:async()=>el('join-form').handlers.submit({preventDefault(){}})};
@@ -114,7 +120,7 @@ test('link scrubbed, no exchange before agreement, explicit grant and withdrawal
     assert.deepEqual(g.media,[]);
     await g.el('cam').onclick();
     assert.deepEqual(g.attributes,['denied']);
-    await g.el('allow').onclick();
+    await g.el('allow').onclick();await settle();
     assert.deepEqual(g.attributes,['denied','granted']);
     await g.el('withdraw').onclick();
     assert.deepEqual(g.attributes,['denied','granted','denied']);
@@ -134,13 +140,14 @@ test('invalid code cannot create a room or show a connection',async()=>{
     assert.equal(g.el('join').disabled,false);
 });
 
-test('unconfirmed grant disconnects instead of claiming authorization',async()=>{
+test('unconfirmed grant rolls back to denied without dropping a valid call',async()=>{
     const g=guest({failGrant:true});
     g.el('adult').checked=true;
     await g.join();
-    await g.el('allow').onclick();
-    assert.equal(g.rooms[0].connected,false);
-    assert.equal(g.el('connection').textContent,'Offline');
+    await g.el('allow').onclick();await settle();
+    assert.equal(g.rooms[0].connected,true);
+    assert.equal(g.el('connection').textContent,'Connected');
+    assert.equal(g.el('guard-controls').hidden,true);
     assert.equal(g.attributes.at(-1),'denied');
 });
 
@@ -182,37 +189,34 @@ for (const [httpStatus, message] of [[409,/All student seats are assigned/],[410
     });
 }
 
-test('guard keyboard counts require consent, opt-in, visible tab, non-repeat and omit content',async()=>{
+test('guard keyboard counts require consent, visible tab, non-repeat and omit content',async()=>{
     const g=guest();g.el('adult').checked=true;await g.join();
     // Before consent, key presses are ignored.
-    g.el('guard-keys').checked=true;await g.el('guard-keys').onchange();
-    g.winListeners.keydown({key:'a',repeat:false});
+    g.el('meeting').handlers.keydown({key:'a',repeat:false});
     g.setNow(16000);g.tick();
     assert.equal(g.requests.filter(r=>r.url==='./guard' && JSON.parse(r.init.body).id).length,0);
-    // Grant consent and opt in.
-    await g.el('allow').onclick();
-    g.el('guard-keys').checked=true;await g.el('guard-keys').onchange();
-    g.winListeners.keydown({key:'s',repeat:false});
-    g.winListeners.keydown({key:'s',repeat:true}); // repeated ignored
-    g.document.hidden=true;g.winListeners.keydown({key:'e',repeat:false}); // hidden ignored
-    g.document.hidden=false;g.winListeners.keydown({key:'c',repeat:false});
+    // Grant unified permission.
+    await g.el('allow').onclick();await settle();
+    g.el('meeting').handlers.keydown({key:'s',repeat:false});
+    g.el('meeting').handlers.keydown({key:'s',repeat:true}); // repeated ignored
+    g.document.hidden=true;g.el('meeting').handlers.keydown({key:'e',repeat:false}); // hidden ignored
+    g.document.hidden=false;g.el('meeting').handlers.keydown({key:'c',repeat:false});
     g.setNow(21000);g.tick();
     const sent=g.requests.filter(r=>r.url==='./guard' && JSON.parse(r.init.body).id);
     assert.equal(sent.length,1);
     const body=JSON.parse(sent[0].init.body);
     assert.match(body.id,/^[0-9a-f]{32}$/);
     assert.match(body.grant,/^[0-9a-f]{32}$/);
-    assert.deepEqual(Object.keys(body).sort(),['grant','id','kind','revision','threshold','value']);
+    assert.deepEqual(Object.keys(body).sort(),['edit_count','grant','id','kind','revision','threshold','value']);
+    assert.equal(body.edit_count,0);
     assert.deepEqual([body.kind,body.value,body.threshold],['keyboard_count',2,0]);
     assert.ok(sent[0].init.signal);
 });
 
 test('guard sustained sound enforces 5s, resets on silence/NaN/gap/threshold change, and closes ended mic',async()=>{
     const g=guest();g.el('adult').checked=true;await g.join();
-    await g.el('allow').onclick();
-    await g.el('mic').onclick();
-    g.el('guard-sound').checked=true;
-    await g.el('guard-sound').onchange();
+    await g.el('allow').onclick();await settle();
+    await g.el('mic').onclick();await settle();
     const guardReqs=()=>g.requests.filter(r=>r.url==='./guard' && JSON.parse(r.init.body).id);
     // First tick initializes previousTick.
     g.setNow(10000);g.setSamples(()=>0.5);g.tick();
@@ -238,7 +242,7 @@ test('guard sustained sound enforces 5s, resets on silence/NaN/gap/threshold cha
     // Ended mic track stops sound monitoring and closes AudioContext.
     g.setMicTrack({readyState:'ended'});
     await g.el('cam').onclick(); // triggers render -> syncGuard
-    assert.equal(g.el('guard-sound').checked,false);
+    assert.match(g.el('sound-status').textContent,/unavailable/);
     assert.equal(g.audioCtxs[0].closed,true);
 });
 
@@ -246,25 +250,20 @@ test('guard sound async resume race closes stale AudioContext cleanly',async()=>
     let release;
     const gate=new Promise(r=>{release=r;});
     const g=guest({resumeGate:gate});g.el('adult').checked=true;await g.join();
-    await g.el('allow').onclick();
-    await g.el('mic').onclick();
-    g.el('guard-sound').checked=true;
-    const starting=g.el('guard-sound').onchange();
-    // Withdraw opt-in before resume() completes.
-    g.el('guard-sound').checked=false;
-    await g.el('guard-sound').onchange();
+    await g.el('allow').onclick();await settle();
+    await g.el('mic').onclick();await settle();
+    await g.el('withdraw').onclick();
     release();
-    await starting;
+    await new Promise(r=>setImmediate(r));
     assert.equal(g.audioCtxs[0].closed,true);
-    assert.equal(g.el('guard-sound').checked,false);
+    assert.equal(g.el('guard-controls').hidden,true);
 });
 
 test('guard feedback clears on subsequent success after error',async()=>{
     const g=guest();g.el('adult').checked=true;await g.join();
-    await g.el('allow').onclick();
+    await g.el('allow').onclick();await settle();
     g.el('guard-feedback').textContent='old error';
-    g.el('guard-keys').checked=true;await g.el('guard-keys').onchange();
-    g.winListeners.keydown({key:'x',repeat:false});
+    g.el('meeting').handlers.keydown({key:'x',repeat:false});
     g.setNow(16000);g.tick();
     await new Promise(r=>setTimeout(r,10));
     assert.equal(g.el('guard-feedback').textContent,'');
@@ -272,31 +271,27 @@ test('guard feedback clears on subsequent success after error',async()=>{
 
 const messages=g=>g.requests.filter(r=>r.url==='./guard').map(r=>JSON.parse(r.init.body));
 const reports=g=>messages(g).filter(m=>m.id);
-async function optedIn(options={}){
+async function observing(options={}){
     const g=guest(options);
     g.el('adult').checked=true;
-    await g.join();await g.el('allow').onclick();
-    g.el('guard-keys').checked=true;
-    await g.el('guard-keys').onchange();
+    await g.join();await g.el('allow').onclick();await settle();
     return g;
 }
 async function listening(options={}){
-    const g=await optedIn(options);
-    await g.el('mic').onclick();
-    g.el('guard-sound').checked=true;
-    await g.el('guard-sound').onchange();
+    const g=await observing(options);
+    await g.el('mic').onclick();await settle();
     return g;
 }
 
 test('sensitive fields, local check and mobile input fallback never expose content or double count',async()=>{
-    const g=await optedIn();
+    const g=await observing();
     const field={closest:()=>true};
     const unsafe={target:field,get key(){throw Error('key read');},get data(){throw Error('text read');}};
-    g.winListeners.keydown(unsafe);
-    g.winListeners.keydown({target:{isContentEditable:true}});
+    g.el('meeting').handlers.keydown(unsafe);
+    g.el('meeting').handlers.keydown({target:{isContentEditable:true}});
     const pad=g.el('key-pad').handlers;
     const edit={inputType:'insertText',cancelable:true,preventDefault(){},get data(){throw Error('text read');}};
-    g.el('key-check').handlers.beforeinput(edit);
+    g.el('key-check').handlers.beforeinput(edit);g.el('key-check').handlers.input(edit);
     pad.beforeinput(edit);pad.input(edit);
     await Promise.resolve();
     pad.input(edit); // soft keyboard with input only
@@ -308,6 +303,66 @@ test('sensitive fields, local check and mobile input fallback never expose conte
     g.setNow(15500);g.tick();
     assert.equal(reports(g).length,1);
     assert.equal(reports(g)[0].value,2);
+});
+
+test('pad pairs composing inputs and updates, with no access to text or clipboard',async()=>{
+    const g=await observing();
+    assert.equal(g.winListeners.keydown,undefined);
+    const field=g.el('key-pad'), pad=field.handlers;
+    Object.defineProperty(field,'value',{get(){throw Error('value read');},set(){}});
+    const event=(inputType,isComposing=false)=>({inputType,isComposing,
+        get key(){throw Error('key read');},get code(){throw Error('code read');},
+        get data(){throw Error('text read');},get clipboardData(){throw Error('clipboard read');}});
+    const edit=event('insertText');
+    pad.keydown(edit);
+    pad.beforeinput(edit);pad.input(edit);pad.keyup(edit);
+    pad.beforeinput(edit); // proposal cancelled by another listener
+    pad.input(event('insertReplacementText')); // direct autocorrection
+    pad.beforeinput(event('deleteWordBackward'));pad.input({});
+    pad.input(event('deleteContentForward'));
+    pad.compositionstart(edit);
+    for(let i=0;i<3;i++){
+        const provisional=event('insertCompositionText',true);
+        pad.beforeinput(provisional);pad.compositionupdate(provisional);pad.input(provisional);pad.keyup(edit);
+    }
+    assert.match(g.el('key-total').textContent,/^7 /);
+    pad.compositionend(edit);
+    pad.input(event('insertFromComposition'));
+    pad.compositionstart(edit);
+    pad.input(event('insertCompositionText',true));
+    pad.input(event('insertText'));
+    pad.compositionend(edit);
+    pad.keydown(edit);pad.input(edit);pad.keyup(edit);
+    pad.keydown({repeat:true});pad.input(edit);pad.keyup(edit);
+    pad.input(event('insertFromPaste'));
+    pad.input(event('deleteByCut'));
+    let blocked=0;
+    for(const action of ['paste','cut','drop','copy'])pad[action]({preventDefault(){blocked++;},
+        get clipboardData(){throw Error('clipboard read');}});
+    assert.equal(blocked,4);
+    g.el('meeting').handlers.keydown(event());
+    g.setNow(16000);g.tick();
+    assert.equal(reports(g).length,1);
+    assert.equal(reports(g)[0].value,12);
+    assert.equal(reports(g)[0].edit_count,11);
+});
+
+test('withdrawal and regrant cannot carry over pending input or composition state',async()=>{
+    const g=await observing(),pad=g.el('key-pad').handlers;
+    const start=()=>{pad.compositionstart({});pad.input({isComposing:true,inputType:'insertCompositionText'});};
+    start();pad.blur();pad.compositionend({});
+    g.document.hidden=true;pad.input({inputType:'insertText'});g.document.hidden=false;
+    pad.input({inputType:'insertText'});
+    start();
+    await g.el('withdraw').onclick();
+    pad.compositionend({});pad.input({inputType:'insertReplacementText'});
+    await g.el('allow').onclick();await settle();
+    pad.compositionend({});g.setNow(16000);g.tick();
+    assert.equal(reports(g).length,0);
+    start();await g.el('withdraw').onclick();pad.compositionend({});
+    assert.equal(g.el('key-pad').value,'');
+    g.setNow(22000);g.tick();
+    assert.equal(reports(g).length,0);
 });
 
 test('muted or replaced tracks, suspended context and hidden tab interrupt the level timer',async()=>{
@@ -328,9 +383,9 @@ test('muted or replaced tracks, suspended context and hidden tab interrupt the l
     assert.equal(g.el('sound-progress').value,0);
     g.muteTrack(false);g.tick();
     assert.match(g.el('sound-status').textContent,/Active/);
-    g.setMicTrack({readyState:'live',muted:true});g.tick();
+    g.setMicTrack({readyState:'live',muted:true});g.tick();await settle();
     assert.equal(g.audioCtxs[0].closed,true);
-    assert.equal(g.el('guard-sound').checked,false);
+    assert.match(g.el('sound-status').textContent,/unavailable/);
     assert.equal(g.el('sound-progress').value,0);
 });
 
@@ -359,10 +414,9 @@ test('silence, intermittent noise, threshold edits and near-boundary RMS',async(
 });
 
 test('unsupported media and microphone permission errors do not create activity',async()=>{
-    const g=await optedIn({failAudioResume:true});
-    g.el('guard-sound').checked=true;await g.el('guard-sound').onchange();
-    assert.match(g.el('sound-status').textContent,/Awaiting permission/);
-    await g.el('mic').onclick();await g.el('sound-resume').onclick();
+    const g=await observing({failAudioResume:true});
+    assert.match(g.el('sound-status').textContent,/microphone off/);
+    await g.el('mic').onclick();await settle();await new Promise(r=>setImmediate(r));
     assert.match(g.el('sound-status').textContent,/Temporarily unavailable/);
     assert.equal(g.audioCtxs[0].closed,true);
     assert.equal(reports(g).length,0);
@@ -371,33 +425,33 @@ test('unsupported media and microphone permission errors do not create activity'
 const received=data=>({ok:true,status:204,headers:{get:name=>name==='X-Guard-Ack'?data.id:String(data.revision)}});
 test('missing acknowledgement retries the same id, withdrawal cancels later retries',async()=>{
     let count=0;
-    const g=await optedIn({onGuard:data=>{
+    const g=await observing({onGuard:data=>{
         if(!data.id || ++count===2)return received(data);
         return received({...data,id:'wrong'});
     }});
-    g.winListeners.keydown({});g.setNow(15500);g.tick();
+    g.el('meeting').handlers.keydown({});g.setNow(15500);g.tick();
     await new Promise(resolve=>setTimeout(resolve,650));
     assert.equal(reports(g).length,2);
     assert.equal(reports(g)[0].id,reports(g)[1].id);
     assert.match(g.el('key-status').textContent,/Count delivered/);
-    g.winListeners.keydown({});g.setNow(21000);g.tick();
+    g.el('meeting').handlers.keydown({});g.setNow(21000);g.tick();
     await g.el('withdraw').onclick();
     await new Promise(resolve=>setTimeout(resolve,600));
     assert.equal(reports(g).length,3);
-    await g.el('allow').onclick();
-    assert.equal(g.el('guard-keys').checked,false);
+    await g.el('allow').onclick();await settle();
+    assert.match(g.el('key-status').textContent,/Active/);
     assert.notEqual(messages(g).at(-1).grant,reports(g)[0].grant);
 });
 
 test('bounded retry exhaustion surfaces delivery failure and never invents activity',async()=>{
-    const g=await optedIn({onGuard:data=>data.id?{ok:false,status:503}:received(data)});
-    g.winListeners.keydown({});g.setNow(15500);g.tick();
+    const g=await observing({onGuard:data=>data.id?{ok:false,status:503}:received(data)});
+    g.el('meeting').handlers.keydown({});g.setNow(15500);g.tick();
     await new Promise(resolve=>setTimeout(resolve,1800));
     assert.equal(reports(g).length,3);
     assert.equal(new Set(reports(g).map(r=>r.id)).size,1);
     assert.match(g.el('key-status').textContent,/Delivery failed/);
     assert.ok(messages(g).some(m=>m.state==='delivery_failed'));
-    await g.el('guard-keys').onchange();
+    g.tick();
     assert.equal(reports(g).length,3);
 });
 
@@ -405,24 +459,251 @@ test('unsupported channels are visible and send only status, no activity',async(
     const g=await listening({noSensors:true});
     assert.equal(g.el('key-status').textContent,'Unsupported');
     assert.match(g.el('sound-status').textContent,/Unsupported/);
-    g.winListeners.keydown({});g.setNow(16000);g.tick();
+    g.el('meeting').handlers.keydown({});g.setNow(16000);g.tick();
     assert.equal(messages(g).filter(msg=>msg.state==='unsupported').length,2);
     assert.equal(reports(g).length,0);
 });
 
-test('a new room needs a new grant and opt-in after network interruption',async()=>{
-    const g=await listening();
-    g.winListeners.keydown({});
-    g.rooms[0].events.reconnecting();
+test('continuous composition reports before commit and never erases the focused pad',async()=>{
+    const g=await observing(), field=g.el('key-pad'), pad=field.handlers;
+    let writes=0;
+    Object.defineProperty(field,'value',{get(){throw Error('text read');},set(){writes++;}});
+    const e={inputType:'insertCompositionText',isComposing:true,get data(){throw Error('read');}};
+    pad.focus();pad.compositionstart(e);
+    for(let i=0;i<35;i++){
+        pad.keydown({repeat:false});pad.beforeinput(e);
+        if(i%2){pad.input(e);pad.compositionupdate(e);}
+        else{pad.compositionupdate(e);pad.input(e);}
+        pad.keyup({});
+    }
+    g.setNow(15100);g.tick();await settle();
+    assert.equal(reports(g)[0].edit_count,35);
+    pad.compositionupdate(e);pad.compositionupdate(e);
+    pad.compositionend(e);
+    pad.input({inputType:'insertFromComposition'});
+    // Rapid plain insertions, corrections and repeated deletions must survive.
+    for(let i=0;i<50;i++)pad.input({inputType:'insertText'});
+    pad.input({inputType:'insertReplacementText'});
+    pad.keydown({repeat:true});pad.input({inputType:'deleteContentBackward'});
+    g.setNow(20200);g.tick();await settle();
+    assert.equal(reports(g)[1].edit_count,54);
+    assert.equal(writes,0);
+    pad.blur();assert.equal(writes,1);
+});
+
+test('signal and media recovery share a bounded retry budget and preserve the current grant',async()=>{
+    const g=await listening(),r=g.rooms[0],grant=messages(g)[0].grant;
+    const retry=r.config.reconnectPolicy.nextRetryDelayInMs;
+    assert.equal(retry({retryCount:0,elapsedMs:0}),250);
+    assert.equal(retry({retryCount:20,elapsedMs:4000}),null);
+    assert.equal(retry({retryCount:10,elapsedMs:74000}),null);
+    r.events.signal();r.events.reconnecting();
+    assert.equal(g.el('connection').textContent,'Reconnecting…');
+    assert.equal(g.el('meeting').hidden,false);
+    g.tick();await r.events.reconnected();
+    assert.equal(g.el('connection').textContent,'Connected');
+    assert.equal(g.rooms.length,1);
+    assert.equal(g.requests.filter(a=>a.url==='./join').length,1);
+    assert.equal(messages(g).at(-1).grant,grant);
+    assert.deepEqual(g.attributes,['denied','granted']);
+    assert.equal(g.audioCtxs[0].closed,false);
+});
+
+test('withdrawal during a signal outage stops immediately and is reconciled before any reporting',async()=>{
+    const g=await listening(),r=g.rooms[0];
+    await g.el('cam').onclick();
+    g.el('key-pad').handlers.input({inputType:'insertText'});
+    r.events.signal();await g.el('withdraw').onclick();
     assert.equal(g.el('guard-controls').hidden,true);
     assert.equal(g.audioCtxs[0].closed,true);
-    await new Promise(resolve=>setTimeout(resolve,20));
+    g.setNow(57000);g.tick();
+    await r.events.reconnected();g.tick();
+    assert.equal(g.el('connection').textContent,'Connected');
+    assert.equal(r.localParticipant.attributes[flag],'denied');
+    assert.equal(r.localParticipant.isCameraEnabled,false);
+    assert.equal(reports(g).length,0);
+    r.events.reconnecting();await r.events.reconnected();
+    assert.equal(g.el('guard-controls').hidden,true);
+    assert.equal(g.attributes.filter(a=>a==='granted').length,1);
+});
+
+test('a replacement participant or changed generation cannot silently resume observation',async()=>{
+    for(const replaced of [false,true]){
+        const g=await observing(), r=g.rooms[0];
+        r.events.reconnecting();
+        if(replaced)r.localParticipant.sid='another';
+        else r.localParticipant.attributes.eg_observation_generation='changed';
+        await r.events.reconnected();
+        assert.equal(g.el('meeting').hidden,false);
+        assert.equal(g.el('guard-controls').hidden,true);
+        assert.equal(r.localParticipant.attributes[flag],'denied');
+    }
+});
+
+test('a camera shutdown error cannot undo a confirmed denial or log the participant out',async()=>{
+    const g=await observing(),r=g.rooms[0];
+    await g.el('cam').onclick();
+    let stopped=0;
+    r.localParticipant.getTrackPublication('camera').track.mediaStreamTrack.stop=()=>stopped++;
+    r.localParticipant.setCameraEnabled=async()=>{throw Error('device gone');};
+    await g.el('withdraw').onclick();
+    assert.equal(stopped,1);
+    assert.equal(r.localParticipant.attributes[flag],'denied');
+    assert.equal(g.el('guard-controls').hidden,true);
+    assert.equal(g.el('connection').textContent,'Connected');
+    assert.match(g.el('status').textContent,/Check the camera/);
+});
+
+test('an interrupted grant cannot become permission after the denial was confirmed',async()=>{
+    const g=guest();g.el('adult').checked=true;await g.join();
+    const r=g.rooms[0],p=r.localParticipant,update=p.setAttributes;
+    let unblock;
+    p.setAttributes=async fields=>{
+        if(fields[flag]==='granted')await new Promise(resolve=>{unblock=resolve;});
+        await update(fields);
+    };
+    const action=g.el('allow').onclick();
+    r.events.signal();await r.events.reconnected();
+    unblock();await action;
+    assert.equal(g.el('connection').textContent,'Connected');
+    assert.equal(g.el('guard-controls').hidden,true);
+    assert.equal(p.attributes[flag],'denied');
+    assert.equal(reports(g).length,0);
+});
+
+test('unconfirmed denial still fails closed',async()=>{
+    const g=await observing(),r=g.rooms[0];
+    r.localParticipant.setAttributes=async()=>{throw Error('failed denial');};
+    await g.el('withdraw').onclick();
     assert.equal(g.el('connection').textContent,'Offline');
+    assert.equal(g.el('guard-controls').hidden,true);
+    assert.equal(r.connected,false);
+});
+
+test('leave, termination and stale room callbacks cannot trigger a rejoin or disrupt another call',async()=>{
+    const g=await observing(),r=g.rooms[0];
+    r.events.reconnecting();g.el('leave').onclick();await settle();
+    assert.equal(g.el('meeting').hidden,true);
+    assert.match(g.el('status').textContent,/You left/);
     g.el('code').value='ABCD-EFGH-JKLM-NPQR';
     g.el('adult').checked=true;
-    await g.join();await g.el('allow').onclick();
-    assert.equal(g.el('guard-keys').checked,false);
-    assert.equal(g.el('guard-sound').checked,false);
-    g.setNow(22000);g.tick();
-    assert.equal(reports(g).length,0);
+    await g.join();
+    await r.events.reconnected();r.events.disconnected();
+    assert.equal(g.el('connection').textContent,'Connected');
+    assert.equal(g.el('guard-controls').hidden,true);
+    g.rooms[1].events.signal();g.rooms[1].events.disconnected('ROOM_DELETED');
+    await g.rooms[1].events.reconnected();
+    assert.equal(g.el('meeting').hidden,true);
+    assert.match(g.el('status').textContent,/meeting has ended/);
+    assert.equal(g.rooms.length,2);
+});
+
+test('auto view follows a new instructor presentation and respects manual grid and camera choices',async()=>{
+    const g=guest();
+    g.el('adult').checked=true;
+    await g.join();
+    const video=()=>({attach(){},detach(){}});
+    const camera=video();
+    let share=video();
+    const instructor={identity:'instructor',getTrackPublication:src=>
+        src==='screen'?{track:share}:src==='camera'?{track:camera}:null};
+    g.rooms[0].remoteParticipants.set('instructor',instructor);
+    g.el('feed').value='auto';
+    g.el('feed').onchange();
+    assert.equal(g.el('focus-message').textContent,'Instructor presentation');
+    assert.equal(g.el('tiles').hidden,true);
+    g.el('focus').onclick();
+    g.el('feed').onchange();
+    assert.equal(g.el('tiles').hidden,false);
+    g.el('focus').onclick();
+    g.el('feed').value='camera';
+    share=video();
+    g.el('feed').onchange();
+    assert.equal(g.el('focus-message').textContent,'Instructor camera');
+    assert.equal(g.el('share').hidden,true);
+});
+
+test('granted observation waits for camera and requests a single student video layer',async()=>{
+    const g=guest();
+    g.el('adult').checked=true;
+    await g.join();
+    await g.el('allow').onclick();await settle();
+    assert.match(g.el('status').textContent,/Turn on your camera/);
+    assert.deepEqual(g.media,[]);
+    await g.el('cam').onclick();
+    const {capture,publish}=g.rooms[0].cameraOptions;
+    assert.equal(capture.resolution.width,640);
+    assert.equal(capture.resolution.height,360);
+    assert.equal(capture.resolution.frameRate,15);
+    assert.equal(publish.simulcast,false);
+    await g.el('withdraw').onclick();
+    assert.deepEqual(g.media,[['camera',true],['camera',false]]);
+});
+
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+const changes=g=>reports(g).filter(e=>e.kind==='page_visibility');
+
+test('single permission enables every available channel and never enables devices',async()=>{
+    const g=await observing();
+    assert.deepEqual(g.media,[]);
+    assert.match(g.el('key-status').textContent,/Active/);
+    assert.match(g.el('visibility-status').textContent,/Active/);
+    assert.match(g.el('sound-status').textContent,/unavailable/);
+    await g.el('mic').onclick();await settle();
+    assert.match(g.el('sound-status').textContent,/Active/);
+    g.setMicTrack({readyState:'live'});await g.el('cam').onclick();await settle();
+    assert.equal(g.audioCtxs[0].closed,true);
+    assert.equal(g.audioCtxs.length,2);
+    assert.match(g.el('sound-status').textContent,/Active/);
+    await g.el('withdraw').onclick();
+    assert.equal(g.audioCtxs[1].closed,true);
+    assert.equal(g.el('guard-controls').hidden,true);
+});
+
+test('page transitions pair correctly, sustain once, exclude timer duplicates and preserve clock gaps',async()=>{
+    const g=await observing();
+    g.visibility(true);g.visibility(true);
+    g.setNow(39999);g.tick();await settle();
+    assert.deepEqual(changes(g).map(e=>e.action),['hidden']);
+    g.setNow(40000);g.tick();g.tick();await settle();
+    g.setNow(44800);g.visibility(false);g.visibility(false);await settle();
+    const [hide,warn,back]=changes(g);
+    assert.deepEqual(changes(g).map(e=>e.action),['hidden','sustained_absence','returned']);
+    assert.equal(warn.threshold,30);assert.equal(warn.duration_ms,30000);
+    assert.equal(back.duration_ms,34800);assert.equal(back.absence_id,hide.id);
+    assert.equal(warn.absence_id,hide.id);
+    assert.deepEqual(Object.keys(back).sort(),['absence_id','action','duration_ms','grant','id','kind','observed_ms','revision','threshold']);
+    g.visibility(true);g.changeWall(60000);g.setNow(44900);g.visibility(false);await settle();
+    assert.equal(changes(g).at(-1).duration_ms,null);
+    assert.equal(changes(g).length,5);
+});
+
+test('suspended timer checks threshold at return, never spans permission changes',async()=>{
+    const g=await observing();
+    const setting=g.el('absence-threshold');
+    setting.value='2';setting.handlers.change();
+    g.visibility(true);g.setNow(12600);g.visibility(false);await settle();
+    assert.deepEqual(changes(g).map(e=>e.duration_ms),[null,2600,2600]);
+    assert.equal(changes(g)[1].threshold,2);
+    g.visibility(true);await settle();
+    await g.el('withdraw').onclick();
+    g.setNow(60000);g.tick();g.visibility(false);
+    await g.el('allow').onclick();await settle();
+    assert.equal(changes(g).length,4);
+    assert.equal(setting.value,'30');
+});
+
+test('visibility delivery retains order and identity across failed receipts and drops pending work at withdrawal',async()=>{
+    let offline=true;
+    const g=await observing({onGuard:e=>offline && e.id?{ok:false,status:409}:received(e)});
+    g.visibility(true);await settle();g.setNow(10600);g.visibility(false);await settle();
+    assert.ok(changes(g).every(e=>e.action==='hidden'));
+    offline=false;g.winListeners.online();await settle();
+    assert.equal(changes(g).at(-1).action,'returned');
+    assert.equal(new Set(changes(g).map(e=>e.id)).size,2);
+    offline=true;g.visibility(true);await settle();
+    const count=reports(g).length;
+    await g.el('withdraw').onclick();g.visibility(false);
+    offline=false;g.winListeners.online();g.tick();await settle();
+    assert.equal(reports(g).length,count);
 });

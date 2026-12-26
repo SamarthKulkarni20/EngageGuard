@@ -1,5 +1,7 @@
 """Derived measurements only. No images or landmark coordinates in summaries."""
+from collections import deque
 import math
+from statistics import median
 import numpy as np
 
 
@@ -69,7 +71,7 @@ def displacement(a, b):
 
 
 def eye_ratios(points, width, height):
-    """Independent EAR diagnostic for fixture comparisons only. Correct for aspect ratio."""
+    """Pixel-corrected eye aspect ratios (EAR), retained only within a window."""
     if points is None or len(points) <= 387 or min(width, height) <= 0:
         return None
     ratios = []
@@ -84,20 +86,30 @@ def eye_ratios(points, width, height):
     return ratios
 
 
-def visual_summary(sequence, names, poses, *, timestamps=None, orientations=None, hz=3.2):
+def _bilateral_drop(ratios, history):
+    """Confirm a borderline coefficient with a simultaneous halving in both eye apertures."""
+    return (ratios is not None and len(history) >= 3 and
+            all(current <= .5 * median(baseline)
+                for current, baseline in zip(ratios, zip(*history))))
+
+
+def visual_summary(sequence, names, poses, *, timestamps=None, orientations=None, apertures=None, hz=3.2, track_eyes=True):
     """Use adjacent valid samples only. A gap, bad time or camera turn breaks continuity."""
     n = len(sequence)
-    if any(len(data) != n for data in (poses, timestamps, orientations) if data is not None):
+    if any(len(data) != n for data in (poses, timestamps, orientations, apertures) if data is not None):
         raise ValueError("Sequence and pose lengths must match")
     if not math.isfinite(hz) or hz <= 0:
         raise ValueError("Invalid sample rate")
-    left, right = [names.index(name) for name in ("eyeBlinkLeft", "eyeBlinkRight")]
+    if track_eyes:
+        left, right = [names.index(name) for name in ("eyeBlinkLeft", "eyeBlinkRight")]
     timed = timestamps is not None
     if not timed:
         timestamps = [i/hz for i in range(n)]
     phase = last_time = last_pose = last_orientation = None
     display = [None]*3
     blinks = valid = run = longest = 0
+    open_eyes = deque(maxlen=10)
+    assisted = 0
     duration = 0.
     changes = []
     for i, (row, pose, stamp) in enumerate(zip(sequence, poses, timestamps)):
@@ -109,21 +121,44 @@ def visual_summary(sequence, names, poses, *, timestamps=None, orientations=None
         if last_time is None or stamp-last_time > 1.75/hz or orientation != last_orientation:
             phase = last_pose = None
             run = 0
-        eyes = (row[left], row[right]) if row is not None and len(row) > max(left, right) else (None, None)
-        if all(isinstance(x, (float, int, np.floating)) and not isinstance(x, bool) and 0 <= x <= 1 for x in eyes):
-            if run:
-                duration += stamp-last_time
-            valid += 1
-            run += 1
-            longest = max(longest, run)
-            if max(eyes) < .30:
-                blinks += int(phase == "closed")
-                phase = "open"
-            elif min(eyes) > .65 and phase == "open":
-                phase = "closed"
-        else:
-            phase = None
-            run = 0
+        if track_eyes:
+            if not run:
+                open_eyes.clear()
+            ratios = apertures[i] if apertures is not None and timed else None
+            if ratios is not None and (len(ratios) != 2 or
+                    not all(isinstance(x, (int, float, np.floating)) and not isinstance(x, bool)
+                            and 0 < x < 1 for x in ratios)):
+                ratios = None
+            if ratios is None:
+                open_eyes.clear()
+                if phase == "confirmed":
+                    phase = None
+            eyes = (row[left], row[right]) if row is not None and len(row) > max(left, right) else (None, None)
+            if all(isinstance(x, (float, int, np.floating)) and not isinstance(x, bool) and 0 <= x <= 1 for x in eyes):
+                if run:
+                    duration += stamp-last_time
+                valid += 1
+                run += 1
+                longest = max(longest, run)
+                if max(eyes) < .30:
+                    # The secondary path also needs both eyelids to reopen.
+                    if phase == "confirmed" and all(
+                            x >= .75 * median(b) for x, b in zip(ratios, zip(*open_eyes))):
+                        assisted += 1
+                        blinks += 1
+                    elif phase == "closed":
+                        blinks += 1
+                    phase = "open"
+                    if ratios is not None:
+                        open_eyes.append(ratios)
+                elif min(eyes) > .65 and phase in ("open", "confirmed"):
+                    phase = "closed"
+                elif (phase == "open" and min(eyes) > .30 and max(eyes) > .65
+                      and _bilateral_drop(ratios, open_eyes)):
+                    phase = "confirmed"
+            else:
+                phase = None
+                run = 0
         current = _pose(pose)
         if current is not None:
             rotation, display = current
@@ -133,9 +168,12 @@ def visual_summary(sequence, names, poses, *, timestamps=None, orientations=None
         else:
             last_pose = None
         last_time, last_orientation = stamp, orientation
-    return dict(sampled_blink_events=blinks if longest >= (3 if timed else 2) else None,
-                eye_valid_samples=valid, eye_valid_seconds=round(duration, 4),
-                eye_coverage=round(valid/n, 4) if n else None,
+    measured = track_eyes and longest >= (3 if timed else 2)
+    return dict(sampled_blink_events=blinks if measured else None,
+                aperture_confirmed_events=assisted if measured and apertures is not None else None,
+                eye_valid_samples=valid if track_eyes else None,
+                eye_valid_seconds=round(duration, 4) if track_eyes else None,
+                eye_coverage=round(valid/n, 4) if track_eyes and n else None,
                 head_motion_pairs=len(changes),
                 mean_head_angle_change_deg=float(np.mean(changes)) if changes else None,
                 yaw_deg=display[0], pitch_deg=display[1], roll_deg=display[2])

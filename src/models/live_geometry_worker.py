@@ -42,7 +42,7 @@ def process_packet(detector, cv2, mp, cfg, stream):
         if start - cfg.get("_last_rss", -1.) >= 1.:
             cfg.update(_last_rss=start, _peak=peak_rss_mib())
         return dict(result, names=cfg["names"], protocol=PROTOCOL,
-                    processing_seconds=time.perf_counter()-start, worker_peak_rss_mib=cfg["_peak"])
+                    processing_seconds=time.perf_counter()-start, worker_peak_rss_mib=cfg.get("_peak"))
     if not isinstance(slots, list) or len(slots) != 32:
         raise ValueError("Expected 32 scheduled slots")
     seq = [[None] * 52 for _ in range(32)]
@@ -61,7 +61,9 @@ def process_packet(detector, cv2, mp, cfg, stream):
         raise ValueError("Unexpected trailing frame bytes")
     return {
         "visual": dict(
-            visual_summary(seq, cfg["names"], poses),
+            visual_summary(seq, cfg["names"], poses, track_eyes=False),
+            single_face_samples=sum(slot is not None for slot in slots)-no_face-multiple_faces,
+            geometry_samples=sum(row[0] is not None for row in seq),
             no_face_samples=no_face,
             multiple_face_samples=multiple_faces,
         ),

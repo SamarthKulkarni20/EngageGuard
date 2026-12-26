@@ -48,19 +48,22 @@ def slot_for(elapsed):
     return int(elapsed * N / WINDOW)
 
 
-def normalize_frame(w, h, raw, rotation=0):
-    """Validate, bounded-resize (preserving aspect ratio), and orient an RGBA frame upright.
-
-    Returns ((out_w, out_h, out_bytes), tag) or (None, error_tag).
-    Memory is bounded by MAX_INPUT_PIXELS on input and MAX_PIXELS after resize.
-    """
+def frame_issue(w, h, raw):
     if type(w) is not int or type(h) is not int or min(w, h) < 1:
-        return None, 'invalid'
+        return 'invalid'
     if w * h > MAX_INPUT_PIXELS:
-        return None, 'oversized_rejected'
+        return 'oversized_rejected'
     expected = w * h * 4
     if not isinstance(raw, (bytes, bytearray, memoryview)) or len(raw) != expected:
-        return None, 'invalid'
+        return 'invalid'
+    return None
+
+
+def normalize_frame(w, h, raw, rotation=0):
+    """Validate, bounded-resize with the original aspect ratio and orient upright."""
+    issue = frame_issue(w, h, raw)
+    if issue:
+        return None, issue
     resized = w * h > MAX_PIXELS
     rotated = rotation in _ROT90_K
     if not resized and not rotated:
@@ -252,6 +255,9 @@ class Analyzer:
         self.start = time.monotonic()
         self.started_at = utc()
         self.stopped = False
+        self.recovery_deadline = None
+        self.verify_recovery = None
+        self.recovery_task = None
         self.guard_events = []
         self.guard_status = {}
         self.jobs = {}
@@ -260,6 +266,7 @@ class Analyzer:
         self.next_due = {}
         self.waiting_since = {}
         self.requested = set()
+        self.refresh_due = {}
         self.records = []
         self.events = []
         self.state = {}
@@ -312,8 +319,12 @@ class Analyzer:
         ]
         return cams[0] if len(cams) == 1 else None
 
+    @property
+    def recovering(self):
+        return self.recovery_deadline is not None
+
     def current(self, identity):
-        return self.room.remote_participants.get(identity)
+        return None if self.recovering else self.room.remote_participants.get(identity)
 
     def allowed(self, identity, participant_sid, track_sid, expected_epoch=None):
         p = self.current(identity)
@@ -330,13 +341,31 @@ class Analyzer:
             and pub.subscribed
         )
 
+    @staticmethod
+    def _clear_window(item):
+        # Both raw slots and the optional prepared geometry can own buffers.
+        item[7].clear()
+        if len(item) > 10 and isinstance(item[10], dict):
+            item[10].clear()
+
     def _invalidate(self, identity, reason):
         if reason in ('permission_changed', 'permission_denied', 'disconnected', 'participant_absent', 'new_instance'):
+            self.refresh_due.pop(identity, None)
             instance = self.state.get(identity, {}).get('participant_instance')
             state = 'disabled' if reason.startswith('permission') else 'disconnected'
             for channel in self.guard_status.get(instance, {}).values():
                 if channel['state'] != state:
                     channel.update(state=state, at=utc())
+                channel.pop('page_state', None)
+            # Remove queued work for this connection immediately. The consumer
+            # already checks the epoch before and after any in-flight worker call.
+            for _ in range(self.inference_queue.qsize()):
+                item = self.inference_queue.get_nowait()
+                if item is not None and item[0] == identity:
+                    self._clear_window(item)
+                else:
+                    self.inference_queue.put_nowait(item)
+                self.inference_queue.task_done()
             self.deferred.discard(identity)
         self.epochs[identity] = self.epochs.get(identity, 0) + 1
         task = self.jobs.get(identity)
@@ -350,8 +379,14 @@ class Analyzer:
     def on_change(self, *_):
         self.reconcile()
 
+    def _superseded(self, participant):
+        current = self.current(participant.identity)
+        return current is not None and current.sid != participant.sid
+
     def on_attrs(self, changed, p):
-        if FLAG in changed:
+        if self._superseded(p):
+            return
+        if FLAG in changed or GUARD_GRANT in changed:
             if self.state.get(p.identity, {}).get('permission') and not consent(p):
                 self.event(p.identity, 'permission_withdrawn')
             self._invalidate(p.identity, 'permission_changed')
@@ -361,6 +396,8 @@ class Analyzer:
         self.reconcile()
 
     def on_leave(self, p):
+        if self._superseded(p):
+            return
         self._invalidate(p.identity, 'disconnected')
         self.next_due.pop(p.identity, None)
         self.waiting_since.pop(p.identity, None)
@@ -368,16 +405,23 @@ class Analyzer:
         self.reconcile()
 
     def on_track_lost(self, track, pub, p):
+        if self._superseded(p):
+            return
         if pub.source == self.rtc.TrackSource.SOURCE_CAMERA:
+            self.requested.discard((p.sid, pub.sid))
             self._invalidate(p.identity, 'track_lost')
         self.reconcile()
 
     def on_mute(self, p, pub):
+        if self._superseded(p):
+            return
         if pub.source == self.rtc.TrackSource.SOURCE_CAMERA:
             self._invalidate(p.identity, 'camera_muted')
         self.reconcile()
 
     def on_unpublish(self, pub, p):
+        if self._superseded(p):
+            return
         if pub.source == self.rtc.TrackSource.SOURCE_CAMERA:
             self._invalidate(p.identity, 'camera_unpublished')
         self.reconcile()
@@ -386,12 +430,65 @@ class Analyzer:
         self.stopped = True
         for channels in self.guard_status.values():
             for status in channels.values():
+                status.pop('page_state', None)
                 if status['state'] not in ('disabled', 'disconnected'):
                     status.update(state='disconnected', at=utc())
         for i in list(self.jobs):
             self.cancel(i, 'observer_stopped')
 
+    def on_reconnecting(self, *_):
+        if self.recovery_task and not self.recovery_task.done():
+            self.recovery_task.cancel()
+        if self.stopped or self.recovering:
+            return
+        # The SDK may temporarily expose stale participant attributes. Pause
+        # acquisition and discard unfinished work, without closing the room.
+        self.recovery_deadline = time.monotonic() + 75
+        self.event('observer', 'reconnecting')
+        for identity in set(self.state) | set(self.jobs):
+            self.cancel(identity, 'disconnected')
+        self.requested.clear()
+        self.next_due.clear()
+        self.waiting_since.clear()
+        self.state.clear()
+
+    def on_reconnected(self, *_):
+        if self.stopped or not self.recovering:
+            return
+        if self.verify_recovery:
+            if not self.recovery_task or self.recovery_task.done() or self.recovery_task.cancelling():
+                self.recovery_task = asyncio.create_task(self._verify_recovery())
+        else:
+            self._resume()
+
+    async def _verify_recovery(self):
+        try:
+            remaining = self.recovery_deadline - time.monotonic()
+            await asyncio.wait_for(self.verify_recovery(), max(0, remaining))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Keep acquisition disabled while a failed recovery is unresolved.
+            self.event('observer', 'recovery_verification_failed')
+            return
+        if self.recovery_task is asyncio.current_task():
+            self._resume()
+
+    def _resume(self):
+        if self.stopped or not self.recovering or time.monotonic() >= self.recovery_deadline:
+            return
+        self.recovery_deadline = None
+        self.event('observer', 'reconnected')
+        self.reconcile()
+
     def register(self):
+        owner = self.room
+        def active(callback):
+            def handle(*args):
+                if self.room is owner:
+                    callback(*args)
+            return handle
+
         for event, callback in [
             ('participant_connected', self.on_change),
             ('participant_disconnected', self.on_leave),
@@ -402,13 +499,14 @@ class Analyzer:
             ('track_unsubscribed', self.on_track_lost),
             ('track_muted', self.on_mute),
             ('track_unmuted', self.on_change),
-            ('reconnecting', self.stop),
+            ('reconnecting', self.on_reconnecting),
+            ('reconnected', self.on_reconnected),
             ('disconnected', self.stop),
         ]:
-            self.room.on(event, callback)
+            owner.on(event, active(callback))
 
     def reconcile(self):
-        if self.stopped:
+        if self.stopped or self.recovering:
             return
         state = {}
         seen = set()
@@ -425,6 +523,13 @@ class Analyzer:
                 if want and k not in self.requested:
                     q.set_subscribed(True)
                     self.requested.add(k)
+                    # Legacy or external senders may publish a low-resolution
+                    # thumbnail alongside the camera. Prefer the full layer.
+                    if getattr(q, 'simulcasted', False) and hasattr(q, 'set_video_quality'):
+                        try:
+                            q.set_video_quality(self.rtc.VideoQuality.VIDEO_QUALITY_HIGH)
+                        except (AttributeError, ValueError, RuntimeError):
+                            self.event(identity, 'camera_quality_request_unavailable')
                 elif not want and (k in self.requested or q.subscribed):
                     q.set_subscribed(False)
                     self.requested.discard(k)
@@ -460,7 +565,7 @@ class Analyzer:
                 diag['camera_status'] = 'ready'
                 self.waiting_since.pop(identity, None)
                 if identity not in self.next_due:
-                    self.next_due[identity] = now + 1.5  # short warm-up once camera is truly ready
+                    self.next_due[identity] = max(now + 1.5, self.refresh_due.get(identity, 0.))
             state[identity] = dict(
                 permission=permitted,
                 camera_ready=ready,
@@ -614,7 +719,7 @@ class Analyzer:
                         worker_peak_rss_mib=geom.get('worker_peak_rss_mib'),
                         **visual,
                     )
-                    reason = f'Only {captured}/32 frames received (24 required).'
+                    reason = f'Only {captured}/32 camera slots filled (24 required).'
                     if meta.get('oversized_rejected'):
                         reason += f" {meta['oversized_rejected']} extreme-resolution frame(s) rejected."
                     if meta.get('invalid_frames'):
@@ -664,11 +769,27 @@ class Analyzer:
             try:
                 await self._process_window(*item)
             finally:
-                item[7].clear()
+                self._clear_window(item)
                 self.inference_queue.task_done()
+
+    def _refresh_silent_camera(self, p, pub, epoch):
+        # One observer-side refresh after a full startup timeout. Reconciliation
+        # rechecks consent and track identity before requesting another subscription.
+        identity = p.identity
+        if not self.allowed(identity, p.sid, pub.sid, expected_epoch=epoch):
+            return
+        try:
+            pub.set_subscribed(False)
+        except (ValueError, RuntimeError):
+            self.event(identity, 'camera_refresh_failed')
+            return
+        self.requested.discard((p.sid, pub.sid))
+        self.refresh_due[identity] = self.next_due.get(identity, time.monotonic()+self.interval)
+        self.event(identity, 'camera_refresh_requested')
 
     async def capture(self, identity):
         attempt_start = time.monotonic()
+        self.refresh_due.pop(identity, None)
         startup_deadline = attempt_start + STARTUP_TIMEOUT
         p = self.current(identity)
         if not consent(p):
@@ -706,6 +827,8 @@ class Analyzer:
         resized_frames = 0
         rotated_frames = 0
         inspected_frames = 0
+        last_arrival = None
+        max_gap = 0.
         source_res = None
         processed_res = None
         frame_start = None
@@ -716,7 +839,7 @@ class Analyzer:
 
         async def receive():
             nonlocal oversized_rejected, invalid_frames, resized_frames, rotated_frames, inspected_frames
-            nonlocal source_res, processed_res, frame_start
+            nonlocal source_res, processed_res, frame_start, last_arrival, max_gap
             async for event in stream:
                 if not self.allowed(identity, sid, track_sid, expected_epoch=capture_epoch):
                     return
@@ -731,9 +854,22 @@ class Analyzer:
                     if elapsed >= WINDOW:
                         return
                 inspected_frames += 1
+                if last_arrival is not None:
+                    max_gap = max(max_gap, now-last_arrival)
+                last_arrival = now
                 f = event.frame
                 w, h = f.width, f.height
                 rot = getattr(event, 'rotation', 0) or 0
+                # Count invalid arrivals even if the slot already has a better candidate.
+                issue = frame_issue(w, h, f.data)
+                if issue:
+                    if issue == 'oversized_rejected':
+                        oversized_rejected += 1
+                        diag['oversized_rejected'] += 1
+                    else:
+                        invalid_frames += 1
+                        diag['invalid_frames'] += 1
+                    continue
                 if frame_start is not None:
                     elapsed = now - frame_start
                     i = slot_for(elapsed)
@@ -819,6 +955,8 @@ class Analyzer:
                 oversized_rejected=oversized_rejected,
                 invalid_frames=invalid_frames,
                 inspected_frames=inspected_frames,
+                longest_arrival_gap_sec=round(max(max_gap, frame_start+WINDOW-last_arrival),3)
+                    if frame_start is not None else None,
             )
             if captured == 0:
                 if oversized_rejected:
@@ -829,6 +967,8 @@ class Analyzer:
                     reason = 'no_valid_frames_before_startup_timeout'
                 self.add(identity, actual_start, blank(reason, observation_state='insufficient_received_frames', received=0),
                          0, meta, expected_epoch=capture_epoch, scheduled_start=attempt_start, startup_wait_sec=startup_wait_sec)
+                if not inspected_frames:
+                    self._refresh_silent_camera(p, pub, capture_epoch)
                 return
             prepared = None
             if sampling:
@@ -854,7 +994,7 @@ class Analyzer:
                     self.inference_queue.put_nowait(item)
                     diag['observation_state'] = 'queued'
                 except asyncio.QueueFull:
-                    item[7].clear()
+                    self._clear_window(item)
                     self.add(
                         identity, actual_start,
                         blank('Processing queue full under load; window skipped.', observation_state='processing_failure', received=captured),
@@ -865,14 +1005,26 @@ class Analyzer:
         finally:
             slots.clear()
 
+    async def _warm_geometry(self):
+        # Start the detector before the first burst of frames. No camera data
+        # or subscription is needed for the worker's existing metrics request.
+        try:
+            await self.geometry_worker.call(b'{"metrics":true}', timeout=15)
+        except Exception:
+            self.event('observer', 'geometry_warmup_failed')
+
     async def run(self):
         self.event('observer', 'connected')
         self.save()
+        warmup = asyncio.create_task(self._warm_geometry())
         self._inference_task = asyncio.create_task(self._inference_loop())
         try:
             while not self.stopped and time.monotonic() - self.start < self.duration and len(self.records) < 120:
                 self.reconcile()
                 now = time.monotonic()
+                if self.recovering and now >= self.recovery_deadline:
+                    self.event('observer', 'reconnection_timeout')
+                    break
                 for identity, task in list(self.jobs.items()):
                     if task.done():
                         self.jobs.pop(identity)
@@ -897,6 +1049,9 @@ class Analyzer:
                 await asyncio.sleep(.5)
         finally:
             self.stop()
+            if self.recovery_task:
+                self.recovery_task.cancel()
+                await asyncio.gather(self.recovery_task, return_exceptions=True)
             await asyncio.gather(*self.jobs.values(), return_exceptions=True)
             self.jobs.clear()
             if self._inference_task is not None:
@@ -906,12 +1061,14 @@ class Analyzer:
                 while not self.inference_queue.empty():
                     item = self.inference_queue.get_nowait()
                     if item:
-                        item[7].clear()
+                        self._clear_window(item)
                     self.inference_queue.task_done()
             remaining = list(self.pending_frames)
             for task in remaining:
                 task.cancel()
             await asyncio.gather(*remaining, return_exceptions=True)
+            warmup.cancel()
+            await asyncio.gather(warmup, return_exceptions=True)
             await self.geometry_worker.close()
             await self.score_worker.close()
             self.event('observer', 'stopped')

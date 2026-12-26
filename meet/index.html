@@ -2,148 +2,113 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="referrer" content="no-referrer">
 <title>EngageGuard Meet</title>
-<link rel="stylesheet" href="meet.css?v=10">
+<link rel="stylesheet" href="meet.css?v=13">
 <script defer src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.2/dist/livekit-client.umd.min.js">
 </script>
-<script defer src="meet.js?v=12">
+<script defer src="meet.js?v=18">
 </script>
-<script defer src="ready.js?v=5">
+<script defer src="ready.js?v=6">
 </script>
 </head>
 <body>
-<header>
-<div class="brand">
-<svg width="34" height="38" viewBox="0 0 40 44" aria-hidden="true">
-<path fill="#305947" d="M20 1 38 8v12Q37 35 20 43 3 35 2 20V8Z"/>
-<path fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M8 21h6l4-9 5 17 3-8h6"/>
-</svg>
-<strong>EngageGuard</strong>
-<small>Meet</small>
-</div>
-<span id="connection" class="pill">Offline</span>
-</header>
-<main>
-<section id="lobby" class="lobby">
-<div class="intro">
-<span class="eyebrow">Private research meeting</span>
-<h1>Before you join</h1>
-<p>You’ll join with your camera and microphone off. You can take part without giving permission for observation.</p>
-<svg class="illustration" viewBox="0 0 440 226" aria-hidden="true">
-<g fill="none" stroke="#98b39a" opacity=".38">
-<ellipse cx="220" cy="113" rx="210" ry="72" transform="rotate(-13 220 113)"/>
-<ellipse cx="220" cy="113" rx="210" ry="72" transform="rotate(13 220 113)"/>
-</g>
-<g transform="translate(49 35) rotate(-7 83 67)">
-<rect width="166" height="134" rx="22" fill="#e9b293"/>
-<path fill="#843f29" d="M34 134q0-45 49-45t49 45Z"/>
-<path fill="#ffbd91" d="M73 78v17q10 15 20 0V78Z"/>
-<rect x="57" y="30" width="52" height="57" rx="25" fill="#ffbd91"/>
-<path fill="#362f27" d="M55 61Q42 20 76 19q38-7 36 37l-13-14q-14 11-35 7l-5 13Z"/>
-<path stroke="#35271e" stroke-width="3.5" stroke-linecap="round" d="M75 59v2m18-2v2"/>
-<path d="M78 72q6 5 12 0" fill="none" stroke="#823e46" stroke-width="2"/>
-</g>
-<g transform="translate(225 59) rotate(7 83 67)">
-<rect width="166" height="134" rx="22" fill="#b3ccab"/>
-<path fill="#312821" d="M38 99Q48 84 47 57q0-40 36-40t36 40q0 28 12 42Z"/>
-<path fill="#fff3ce" d="M30 134q3-44 53-44t53 44Z"/>
-<path fill="#b76748" d="M73 78v17q10 15 20 0V78Z"/>
-<path fill="#cb7957" d="M57 55q17-4 25-20 8 14 27 20v5a26 27 0 1 1-52 0Z"/>
-<path stroke="#35271e" stroke-width="3.5" stroke-linecap="round" d="M73 59v2m19-2v2"/>
-<path d="M77 72q6 5 12 0" fill="none" stroke="#592938" stroke-width="2"/>
-</g>
-<circle cx="220" cy="114" r="31" fill="#fff"/>
-<path stroke="#305947" stroke-width="5" stroke-linecap="round" d="M204 112v4m8-11v18m8-26v34m8-24v14m8-10v6"/>
-<path fill="#ffe2a0" d="m315 5 5 15 15 5-15 5-5 15-5-15-15-5 15-5Z"/>
-<circle cx="94" cy="198" r="6" fill="#ebb47d"/>
-</svg>
-<div class="privacy">Media travels through LiveKit Cloud. EngageGuard does not save raw video.</div>
-</div>
-<form id="join-form" class="panel">
 
-<h2>Join the meeting</h2>
-<p id="join-hint">Enter the meeting code or open the shared student invitation.</p>
+<main>
+<section id="lobby">
+<div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#5146d9"/><path fill="#fff" d="M6 10 17 14V28L6 23Z"/><path fill="#79ede0" d="M30 10 19 14V28L30 23Z"/><path fill="#fff" d="M18 5l8 3-8 3-8-3z"/></svg> EngageGuard <span>Meet</span></div>
+<div class="lobby">
+<section class="preview" aria-label="Device settings on entry">
+  <svg class="waves" viewBox="0 0 555 170" aria-hidden="true" preserveAspectRatio="none"><path d="M-20 52 Q118 -48 256 65 T590 24"/><path d="M-20 58 Q118 -40 256 69 T590 26"/><path d="M-20 64 Q118 -32 256 73 T590 28"/><path d="M-20 70 Q118 -24 256 77 T590 30"/><path d="M-20 76 Q118 -16 256 81 T590 32"/><path d="M-20 82 Q118 -8 256 85 T590 34"/><path d="M-20 88 Q118 0 256 89 T590 36"/><path d="M-20 94 Q118 8 256 93 T590 38"/><path d="M-20 100 Q118 16 256 97 T590 40"/><path d="M-20 106 Q118 24 256 101 T590 42"/><path d="M-20 112 Q118 32 256 105 T590 44"/><path d="M-20 118 Q118 40 256 109 T590 46"/><path d="M-20 124 Q118 48 256 113 T590 48"/><path d="M-20 130 Q118 56 256 117 T590 50"/><path d="M-20 136 Q118 64 256 121 T590 52"/><path d="M-20 142 Q118 72 256 125 T590 54"/><path d="M-20 148 Q118 80 256 129 T590 56"/><path d="M-20 154 Q118 88 256 133 T590 58"/></svg>
+  <svg class="hello" viewBox="0 0 440 190" aria-hidden="true">
+    <g transform="rotate(-13 95 65)">
+      <path fill="#82eed6" d="M78 35h33q17 0 17 17v12q0 17-17 17h-4v13L91 81H76q-17 0-17-17V52q0-17 19-17z"/>
+      <path d="M82 50v5m22-5v5m-18 7q7 9 14 0" fill="none" stroke="#244279" stroke-width="3.5" stroke-linecap="round"/>
+    </g>
+    <path fill="#ffd984" d="m360 63 8 21 22 8-22 8-8 22-8-22-22-8 22-8z"/>
+    <path fill="#ffbdae" d="m324 38 4 11 11 4-11 4-4 11-4-11-11-4 11-4z"/>
+    <path d="m112 120 5 12m-15-4 1 9m288-64 8-5m-17-4 5-10" stroke="#ffdc88" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="77" cy="110" r="4" fill="#ffd984"/>
+    <circle cx="375" cy="132" r="4" fill="#9ef8e3"/>
+  </svg>
+  <div class="lens" data-icon="camOff"></div>
+  <h2>You’re in control</h2>
+  <p>Your camera and mic start off.<br>Turn them on when you’re ready.</p>
+  <div class="preview-tools"><span data-icon="micOff">Mic off</span><span data-icon="camOff">Video off</span></div>
+</section>
+<form id="join-form">
+<h1>Join meeting</h1>
+<p id="join-hint">Enter your invitation code.</p>
+<button type="button" id="change-code" hidden>Use another code</button>
 <p id="egr-browser-warning" class="egr-help" role="status" hidden></p>
 <label>Display name (optional)<input id="display-name" maxlength="48" autocomplete="off"></label>
 <label id="code-label">Meeting code
 <input id="code" type="text" placeholder="Paste meeting code or invitation link" maxlength="2048" required autocomplete="off" spellcheck="false" autocapitalize="characters">
 </label>
 <details id="manual">
-<summary>Use a legacy invitation</summary>
+<summary>Other invitation options</summary>
 <label>Project WebSocket URL<input id="url" type="url" placeholder="wss://project.livekit.cloud" autocomplete="off"></label>
 <label>Participant access token<input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Room-specific token"></label>
 </details>
 <label class="check">
 <input id="adult" type="checkbox" required>
-<span>I am an adult volunteer and agree to join this controlled demonstration. Camera and microphone are optional.</span>
+<span>I’m an adult volunteer and agree to join this demonstration.</span>
 </label>
 <button class="primary" id="join">Join meeting</button>
-<p class="fine">Share the student link only with invited classmates. If rejoining, ask the instructor for your private recovery code.</p>
+
+<p class="fine">You can join without observation. Camera and microphone are optional. LiveKit Cloud carries meeting media. The host saves results without raw video.</p>
 </form>
+</div>
 </section>
-<section id="meeting" hidden>
-<div class="heading">
-<div>
-<span class="eyebrow">LIVE MEETING</span>
-<h1 id="room-title">Meeting room</h1>
-<p id="meeting-meta">Connected participants</p>
+<section id="meeting" hidden aria-label="Meeting">
+<header>
+<div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#5146d9"/><path fill="#fff" d="M6 10 17 14V28L6 23Z"/><path fill="#79ede0" d="M30 10 19 14V28L30 23Z"/><path fill="#fff" d="M18 5l8 3-8 3-8-3z"/></svg><strong>EngageGuard</strong><span id="connection">Offline</span></div>
+<div class="view-tools">
+<button id="people" aria-controls="people-panel" aria-expanded="false" data-icon="people"><span id="count">People</span></button>
+<button id="focus" aria-pressed="false" data-icon="focus">Focus on instructor</button>
+<select id="feed" aria-label="Instructor feed" hidden><option value="auto">Auto</option><option value="camera">Camera</option></select>
+<button id="share" data-icon="screen" hidden>Share screen</button>
+<button type="button" id="egr-fullscreen" data-icon="expand">Fullscreen</button>
 </div>
-<span class="pill" id="count">0 participants</span>
-</div>
+</header>
 <div class="workspace">
-<div id="egr-stage" class="egr-stage">
-<div class="egr-stage-head">
-<div>
-<strong>Participant video</strong>
-<small>Camera state is separate from observation permission</small>
-</div>
-<button type="button" id="egr-fullscreen" class="secondary">Fullscreen</button>
-</div>
-<div class="view-tools"><button id="focus" class="secondary" aria-pressed="false">Focus on instructor</button>
-<select id="feed" aria-label="Instructor feed" hidden><option value="auto">Presentation when available</option><option value="camera">Instructor camera</option></select>
-<button id="share" class="secondary" hidden>Share screen</button></div>
+<button type="button" id="audio-shortcut" data-icon="sound" hidden>Enable audio</button>
+<div id="egr-stage">
 <section id="spotlight" hidden aria-label="Instructor spotlight"><video id="focus-video" muted autoplay playsinline hidden></video><p id="focus-message" role="status"></p></section>
-<div id="tiles" class="tiles">
+<div id="tiles" class="tiles"></div>
 </div>
-<div class="controls">
-<button id="mic" class="secondary">Microphone off</button>
-<button id="cam" class="secondary">Camera off</button>
-<button id="permission-shortcut" class="secondary">My observation permission</button>
-<button id="audio" class="secondary">Enable remote audio</button>
-<button id="leave" class="danger">Leave meeting</button>
+<aside id="people-panel" tabindex="-1" aria-label="Participants" hidden>
+<div class="panel-head"><h2>Participants</h2><button type="button" data-close data-icon="close" aria-label="Close participants"></button></div>
+<div id="roster"></div>
+<button id="audio" data-icon="sound">Enable remote audio</button>
+</aside>
+<aside id="permission-panel" tabindex="-1" aria-label="Observation preferences" hidden>
+<div class="panel-head"><h2>Observation</h2><button type="button" data-close data-icon="close" aria-label="Close preferences"></button></div>
+<p id="consent-status" role="status"></p>
+<p id="camera-feedback" role="status"></p>
+<div id="disclosure">
+<p>Observation is optional. With your camera on, the host analyses 10-second windows for a review score, head pose and movement. With your microphone on, sustained levels can trigger a warning after five seconds.</p>
+<p>Guard counts activity pad edits and keydowns on meeting controls. It reports when this page hides or returns, observed time away and absences of 30 seconds or longer by default. It cannot see other apps, sites, typed text or clipboard contents.</p>
+<p>The host saves derived results and reviews, without raw frames or audio in the reports. Your call still shares enabled media. These signals cannot establish cheating or disengagement. Never use them for grading or discipline.</p>
+<p>Allowing observation leaves camera and microphone settings unchanged. Withdraw at any time to stop monitoring and turn off your camera. Earlier records remain with the host.</p>
 </div>
-</div>
-<aside class="panel side" id="permission-panel" tabindex="-1">
-<span class="eyebrow">SESSION CONTROLS</span>
-<h2>Observation permission</h2>
-<p id="consent-status" class="notice" role="status" aria-live="polite">Not granted</p>
-<p id="camera-feedback" class="fine" role="status" aria-live="polite"></p>
-<p>If you opt in, the host’s computer analyses 10-second windows from your camera. Facial coefficients produce an uncalibrated score for review. It cannot establish attention or intent and must never be used for grading or discipline.</p>
-<p>The host saves derived observations on their laptop without raw frames. Withdrawing stops future analysis. Ask the host to delete earlier records.</p>
-<button id="allow" class="primary">Grant observation permission</button>
-<button id="withdraw" class="secondary" disabled>Withdraw permission & turn camera off</button>
-<hr>
-<section id="clip-controls" hidden><h3>My camera replay</h3><p>Record up to 30 seconds of your own camera without audio. Playback stays in this tab and clears when you leave or withdraw permission.</p>
-<button id="clip-record" type="button" class="secondary">Record my camera</button>
-<button id="clip-stop" type="button" class="secondary" disabled>Stop recording</button>
-<video id="clip-preview" controls playsinline hidden></video></section>
-<fieldset id="guard-controls" hidden><legend>Optional Guard measurements</legend>
-<p>Guard shares monitoring status and only the measurements you enable. No text or audio goes into Guard reports. Your meeting microphone still sends audio to the room.</p>
-<label class="check"><input id="guard-keys" type="checkbox"> Share meeting-page keyboard counts every five seconds</label>
+<details id="privacy-details" hidden><summary>How observation works</summary></details>
+<button id="allow" class="primary">Allow observation</button>
+<fieldset id="guard-controls" hidden><legend>Guard status and settings</legend>
+<p class="fine">Keyboard activity · five-second totals</p>
 <p id="key-status" role="status">Disabled</p>
 <div id="key-tools" hidden>
 <output id="key-total">0 activities</output>
 <label>On-screen keyboard activity
-<input id="key-pad" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Tap for keyboard"></label>
-<p class="fine">This pad counts edits without keeping text. Other text fields are excluded. Some mobile keyboards may send fewer events.</p>
+<input id="key-pad" type="text" inputmode="text" autocomplete="off" autocorrect="on" spellcheck="false" placeholder="Tap for keyboard"></label>
+<p class="fine">Typing, composition updates, corrections and deletions count as edits. Text stays in this field until you leave it or hide the page. Only counts are reported.</p>
 </div>
 <details><summary>Check keyboard locally</summary>
 <label>Try an edit here. This check stays on your device.
-<input id="key-check" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Local check only"></label>
+<input id="key-check" type="text" inputmode="text" autocomplete="off" autocorrect="on" spellcheck="false" placeholder="Local check only"></label>
 <output id="key-result">Waiting for an edit</output></details>
-<label class="check"><input id="guard-sound" type="checkbox"> Report five seconds of sustained sound from my enabled microphone</label>
+<p class="fine">Sustained sound · five seconds</p>
 <p id="sound-status" role="status">Disabled</p>
 <label>Sound threshold (dBFS) <input id="guard-threshold" type="number" min="-80" max="-5" value="-30"></label>
 <div id="sound-tools" hidden>
@@ -153,15 +118,26 @@
 <output id="sound-duration">0.0 / 5 s</output>
 <button id="sound-resume" class="secondary" type="button" hidden>Resume monitoring</button>
 </div>
-<p id="guard-feedback" role="status"></p></fieldset><h3>Participants</h3>
-<div id="roster">
-</div>
-<p class="fine">Only invitees should enter this room. Keep invitation links private.</p>
+<p class="fine">Meeting page visibility · context only</p>
+<p id="visibility-status" role="status">Disabled</p>
+<label>Absence warning (seconds)<input id="absence-threshold" type="number" min="1" max="3600" value="30"></label>
+<p id="guard-feedback" role="status"></p></fieldset>
+<section id="clip-controls" hidden><h3>Camera replay</h3><p>Record up to 30 seconds of your own camera without audio. Playback stays in this tab and clears when you leave or withdraw permission.</p>
+<button id="clip-record" type="button" class="secondary">Record my camera</button>
+<button id="clip-stop" type="button" class="secondary" disabled>Stop recording</button>
+<video id="clip-preview" controls playsinline hidden></video></section>
+
 </aside>
+</div>
+<div class="controls" aria-label="Call controls">
+<button id="mic" data-icon="micOff">Microphone off</button>
+<button id="cam" data-icon="camOff">Camera off</button>
+<button id="permission-shortcut" data-icon="shield" aria-expanded="false" aria-controls="permission-panel">Observation off</button>
+<button id="withdraw" class="secondary" disabled hidden data-icon="stop" title="Withdraw permission and turn camera off">Withdraw</button>
+<button id="leave" data-icon="leave">Leave</button>
 </div>
 </section>
 <p id="status" role="status" aria-live="polite"></p>
 </main>
-<footer>EngageGuard Meet · Research prototype · Media transport powered by LiveKit</footer>
 </body>
 </html>

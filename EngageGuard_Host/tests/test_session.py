@@ -168,6 +168,82 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.grant, str(event))
         self.assertEqual((await self.client.post("/guard", headers=headers, json=self.report(value=4))).status,409)
 
+    async def test_keyboard_split_is_validated_and_acknowledged_once(self):
+        headers, _ = await self.activate_student()
+        data = dict(self.report(), edit_count=2)
+
+        async def post(body):
+            return await self.client.post("/guard", headers=headers, json=body)
+
+        for bad in (-1, 4, None, True, "1", 1.5):
+            self.assertEqual((await post(dict(data, edit_count=bad))).status, 400)
+        for bad in (dict(data, keydown_count=1), dict(data, text="invalid"),
+                    dict(self.report("sustained_sound", -20, -30), edit_count=0)):
+            self.assertEqual((await post(bad)).status, 400)
+        for _ in range(2):
+            response = await post(data)
+            self.assertEqual(response.headers["X-Guard-Ack"], data["id"])
+        event, = self.an.guard_events
+        self.assertEqual((event["value"], event["edit_count"], event["keydown_count"]), (3, 2, 1))
+        self.assertEqual((await post(dict(data, edit_count=1))).status, 409)
+        self.assertEqual((await post(self.report())).status, 409)
+
+    def page_event(self, action, when, event_id, duration=None, **kw):
+        body = dict(kind="page_visibility", revision=1, grant=self.grant, action=action,
+                    id=event_id*32, absence_id="1"*32, observed_ms=1700000000000+when,
+                    duration_ms=duration, threshold=30)
+        return dict(body, **kw)
+
+    async def test_visibility_delivery_limits_deduplication_and_unknown_duration(self):
+        headers, person = await self.activate_student()
+        async def send(body):
+            return await self.client.post("/guard", headers=headers, json=body)
+        hidden = self.page_event("hidden", 0, "1")
+        warn = self.page_event("sustained_absence", 30000, "b", 30000)
+        back = self.page_event("returned", 32500, "c", 32500)
+        self.assertEqual((await send(hidden)).status, 403)
+        self.assertEqual((await self.monitor(headers,"page_visibility")).status,204)
+        self.assertEqual((await send(back)).status,409)
+        for invalid in [dict(hidden,url="private"),dict(hidden,threshold=0),dict(hidden,observed_ms=True),
+                        dict(hidden,action=[]),dict(warn,duration_ms=29999),dict(back,duration_ms=False)]:
+            self.assertEqual((await send(invalid)).status,400)
+        self.an.save.side_effect = OSError()
+        self.assertEqual((await send(hidden)).status,503)
+        self.assertFalse(self.an.guard_events)
+        self.assertFalse(self.lobby.open_absences)
+        self.an.save.side_effect = None
+        for item in (hidden, warn, back):
+            for _ in range(2):
+                self.assertEqual((await send(item)).headers["X-Guard-Ack"],item["id"])
+            if item is warn:
+                self.assertEqual((await send(dict(warn,id="d"*32))).status,409)
+                self.assertEqual((await send(dict(back,duration_ms=45000))).status,400)
+        self.assertEqual((await send(dict(back,duration_ms=None))).status,409)
+        self.assertEqual([x["action"] for x in self.an.guard_events],["hidden","sustained_absence","returned"])
+        self.assertEqual(self.an.guard_status["P01-02"]["page_visibility"]["page_state"],"visible")
+        for data in (dict(hidden,id="d"*32,absence_id="d"*32),
+                     dict(back,id="e"*32,absence_id="d"*32,duration_ms=None)):
+            self.assertEqual((await send(data)).status,204)
+        self.assertIsNone(self.an.guard_events[-1]["duration_ms"])
+        self.assertNotIn(self.grant, str(self.an.guard_events))
+        person.attributes={service.engine.FLAG:"denied"}
+        self.assertEqual((await send(hidden)).status,403)
+
+    async def test_visibility_interval_cannot_cross_grants_or_be_replayed_by_replacement(self):
+        headers, person = await self.activate_student()
+        await self.monitor(headers,"page_visibility")
+        hidden = self.page_event("hidden",0,"1")
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=hidden)).status,204)
+        person.attributes[service.engine.GUARD_GRANT] = self.grant = "f"*32
+        await self.monitor(headers,"page_visibility")
+        back = self.page_event("returned",3000,"c",3000)
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=back)).status,409)
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=hidden)).status,403)
+        person.sid="new"
+        self.an.instances["P01","new"]="P01-03"
+        self.assertEqual((await self.client.post("/guard",headers=headers,json=back)).status,403)
+        self.assertEqual(len(self.an.guard_events),1)
+
     async def test_guard_revocation_regrant_reordering_and_replacement(self):
         headers, person = await self.activate_student()
         self.assertEqual((await self.monitor(headers, state="disabled", revision=2)).status,204)
@@ -222,6 +298,48 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.lobby.replace("P01")
         self.assertNotEqual(self.lobby.codes["P01"],code)
         self.assertEqual((await self.redeem(code)).status,403)
+
+    async def test_recovery_refreshes_only_a_mismatched_observer_roster(self):
+        old = Mock(remote_participants={}, disconnect=AsyncMock())
+        fresh = Mock(connect=AsyncMock(), remote_participants={})
+        self.an.name = self.lobby.name
+        self.an.room = old
+        self.an.recovering = True
+        participant = Mock(identity="P01", sid="seat-one", attributes={service.engine.FLAG:"granted"})
+        roster = Mock(participants=[participant])
+        cloud = Mock()
+        cloud.room.list_participants = AsyncMock(return_value=roster)
+        with (patch.object(service.api, "LiveKitAPI") as client,
+              patch.object(service.rtc, "Room", return_value=fresh) as create,
+              patch.object(service.asyncio,"sleep",new=AsyncMock())):
+            client.return_value.__aenter__.return_value = cloud
+            old.remote_participants["P01"] = participant
+            await service.verify_observer(self.profile, self.an)
+            create.assert_not_called()
+            old.remote_participants["P01"] = Mock(identity="P01",sid="seat-one",attributes={service.engine.FLAG:"denied"})
+            await service.verify_observer(self.profile, self.an)
+            self.assertIs(self.an.room, fresh)
+            self.an.register.assert_called_once()
+            old.disconnect.assert_awaited_once()
+            fresh.connect.assert_awaited_once()
+            self.assertFalse(fresh.connect.await_args.kwargs["options"].auto_subscribe)
+            self.assertFalse(self.lobby.issued)
+            self.assertFalse(self.lobby.guard_bindings)
+            cloud.room.list_participants.side_effect = TimeoutError()
+            await service.verify_observer(self.profile, self.an)
+            create.assert_called_once()
+
+    async def test_observer_recovery_reserves_existing_seats_and_preserves_invitations(self):
+        self.an.recovering = True
+        initial = self.lobby.codes.copy()
+        self.lobby.replace('P01')
+        for kind in ('instructor', 'P01', 'shared'):
+            self.assertEqual((await self.redeem(initial[kind])).status, 503)
+        self.assertEqual(initial, self.lobby.codes)
+        self.assertFalse(self.lobby.issued)
+        self.an.recovering = False
+        self.assertEqual((await self.redeem(initial['shared'])).status, 200)
+        self.assertEqual(self.lobby.issued, {'P01'})
 
     async def test_shared_invite_capacity_and_distinct_tokens(self):
         code = self.lobby.codes["shared"]
@@ -400,7 +518,9 @@ class ProcessTests(unittest.TestCase):
                     base = f"http://127.0.0.1:{port}"
                     live = until("live")
                     with request.urlopen(base, timeout=3) as page:
-                        self.assertIn(b"Join the meeting",page.read())
+                        lobby = page.read()
+                        self.assertIn(b"<h1>Join meeting</h1>", lobby)
+                        self.assertIn(b'id="adult" type="checkbox" required', lobby)
                     code = live["codes"]["P01"]
                     req = request.Request(base+"/join",data=json.dumps({"code":code}).encode(),
                         headers={"Content-Type":"application/json","Origin":store.LOCAL_BASE[:-1]})

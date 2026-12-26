@@ -33,43 +33,48 @@ def profile_status():
 def main():
     root = tk.Tk()
     root.title("EngageGuard · Meeting settings")
-    root.configure(bg="#faf9f5")
+    root.configure(bg="#f5f7fc")
     root.resizable(False, False)
     style = ttk.Style(root)
     style.theme_use("clam")
-    style.configure(".", background="#faf9f5", foreground="#24382e", font=("Segoe UI", 10))
+    style.configure(".", background="#f5f7fc", foreground="#182544", font=("Segoe UI", 10))
     style.configure("TEntry", padding=7, fieldbackground="white")
     style.configure("TButton", padding=8)
-    style.configure("Save.TButton", background="#305947", foreground="white")
-    style.map("Save.TButton", background=[("active", "#203d31")])
+    style.configure("Save.TButton", background="#5045ce", foreground="white")
+    style.map("Save.TButton", background=[("active", "#362ca3")])
     panel = ttk.Frame(root, padding=26)
     panel.pack()
 
     def note(text, **kw):
         ttk.Label(panel, text=text, wraplength=450, **kw).pack(anchor="w", pady=(8, 4))
 
-    note("Meeting settings", font=("Georgia", 21))
+    note("LiveKit settings", font=("Segoe UI", 18, "bold"))
     note("Saved with Windows encryption for this account. Your project key and secret stay on this computer.")
     try:
         current = store.load_profile() or {}
     except Exception:
         current = {}
         note("The saved profile could not be read. Enter the details again.")
+    if current:
+        note("Leave API key and secret blank to keep the saved values.")
     fields = {}
     for name, label in (("url","LiveKit project URL  (wss://…)"), ("key","API key"),
-                        ("secret","API secret"), ("base","Guest HTTPS address  ·  optional")):
+                        ("secret","API secret"), ("base","Custom guest address  ·  optional")):
         note(label)
         field = ttk.Entry(panel, width=58, show="•" if name in ("key","secret") else "")
         field.pack(fill="x")
-        if name in current and current[name] != store.LOCAL_BASE:
+        if name in ("url", "base") and name in current and current[name] != store.LOCAL_BASE:
             field.insert(0, current[name])
         fields[name] = field
-    note("Leave the guest address blank for this computer. For other devices, use a trusted HTTPS proxy to the guest service on port 8765. A static site alone cannot exchange codes.")
+    note("Leave blank for automatic guest access. Set a custom HTTPS proxy only if you manage your own guest service.")
     actions = ttk.Frame(panel)
     actions.pack(fill="x", pady=(20, 0))
 
     def save():
         p = {k: field.get().strip() for k, field in fields.items()}
+        for k in ("key", "secret"):
+            if not p[k]:
+                p[k] = current.get(k, "")
         p["base"] = p["base"].rstrip("/") + "/" if p["base"] else store.LOCAL_BASE
         try:
             validate(p)

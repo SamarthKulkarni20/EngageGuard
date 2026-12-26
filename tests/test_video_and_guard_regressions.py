@@ -381,6 +381,64 @@ def test_portrait_and_landscape_capture_normalizes_and_preserves_counts(tmp_path
         assert rec["risk_score"] == 0.25
 
 
+def test_observer_recovery_waits_for_verified_roster_and_ignores_old_room(tmp_path, monkeypatch):
+    monkeypatch.setattr(la, "ROOT", tmp_path)
+    async def run():
+        old, fresh = {}, {}
+        p = S(identity='P01', sid='current', attributes={la.FLAG: 'granted'}, track_publications={})
+        an = la.Analyzer(S(), S(remote_participants={}, on=old.__setitem__), 'temporary', 15, 900)
+        an.register()
+        async def restore():
+            assert an.current("P01") is None and an.recovering
+            an.room = S(remote_participants={'P01':p}, on=fresh.__setitem__)
+            an.register()
+            old['disconnected']()
+            assert not an.stopped and an.current("P01") is None
+        an.verify_recovery = restore
+        old['reconnecting']()
+        old['reconnected']()
+        assert an.recovering
+        await asyncio.wait_for(an.recovery_task, timeout=3)
+        assert an.state["P01"]["permission"] and an.current("P01") is p
+        old['reconnecting']()
+        old['disconnected']()
+        assert not an.stopped and not an.recovering
+        fresh['disconnected']()
+        assert an.stopped
+    asyncio.run(run())
+
+
+def test_observer_recovery_pauses_capture_and_rechecks_permission(tmp_path, monkeypatch):
+    monkeypatch.setattr(la, "ROOT", tmp_path)
+    callbacks = {}
+    p = S(identity='P01', sid='current', attributes={la.FLAG: 'granted'}, track_publications={})
+    room = S(remote_participants={'P01':p}, on=callbacks.__setitem__)
+    an = la.Analyzer(S(), room, 'temporary', 15, 900)
+    an.register()
+    an.reconcile()
+    instance = an.state['P01']['participant_instance']
+    an.guard_status[instance] = {'keyboard_count':{'state':'active'}}
+    slots = [object()]
+    an.inference_queue.put_nowait(('P01','current','track',0,0,0,0,slots,0,{}))
+    callbacks['reconnecting']()
+    first = an.recovery_deadline
+    callbacks['reconnecting']()
+    assert first == an.recovery_deadline and not an.stopped and an.recovering
+    assert not slots and an.inference_queue.empty() and not an.next_due
+    assert an.current('P01') is None and not an.state
+    assert an.guard_status[instance]['keyboard_count']['state'] == 'disconnected'
+    callbacks['reconnected']()
+    assert not an.recovering and an.state['P01']['permission']
+    assert an.state['P01']['participant_instance'] == instance
+    callbacks['reconnecting']()
+    p.attributes[la.FLAG] = 'denied'
+    callbacks['reconnected']()
+    assert not an.state['P01']['permission'] and not an.next_due
+    callbacks['disconnected']()
+    callbacks['reconnected']()
+    assert an.stopped
+
+
 def test_epoch_invalidates_queued_work_camera_switch_and_reconnect(tmp_path, monkeypatch):
     monkeypatch.setattr(la, "ROOT", tmp_path)
 
@@ -410,9 +468,11 @@ def test_epoch_invalidates_queued_work_camera_switch_and_reconnect(tmp_path, mon
         # A. Withdraw consent and re-grant with the SAME sid & track_sid while work is queued.
         epoch_a = an.epochs["P01"]
         slots_a = [(2, 2, b"\x00" * 16)] * 24 + [None] * 8
-        an.inference_queue.put_nowait(("P01", "s1", "t1", epoch_a, 100.0, 100.0, 0.0, slots_a, 24, {}))
+        prepared = {"sequence":[[0.0]*52]*32}
+        an.inference_queue.put_nowait(("P01", "s1", "t1", epoch_a, 100.0, 100.0, 0.0, slots_a, 24, {}, prepared))
         p.attributes[la.FLAG] = "denied"
         an.on_attrs({la.FLAG: "denied"}, p)
+        assert an.inference_queue.empty() and not slots_a and not prepared
         p.attributes[la.FLAG] = "granted"
         an.on_attrs({la.FLAG: "granted"}, p)
         assert an.epochs["P01"] > epoch_a
@@ -438,7 +498,17 @@ def test_epoch_invalidates_queued_work_camera_switch_and_reconnect(tmp_path, mon
         assert an.state["P01"]["participant_instance"] == "P01-02"
         assert an.epochs["P01"] > epoch_c
 
-        # Drain all 3 stale items through _inference_loop: zero worker calls, zero records, all buffers cleared.
+        # Late SDK callbacks for the old transport must not cancel its successor.
+        fresh_epoch = an.epochs["P01"]
+        deadline = an.next_due["P01"]
+        an.on_leave(p)
+        an.on_attrs({la.FLAG: "denied"}, p)
+        an.on_mute(p, old_pub)
+        an.on_track_lost(None, old_pub, p)
+        an.on_unpublish(old_pub, p)
+        assert an.epochs["P01"] == fresh_epoch and an.next_due["P01"] == deadline
+
+        # Drain any remaining stale items through _inference_loop: zero worker calls, zero records, all buffers cleared.
         await an.inference_queue.put(None)
         await an._inference_loop()
         assert calls == [] and an.records == []
@@ -746,3 +816,80 @@ def test_launch_handles_missing_localappdata_and_busy_port(tmp_path, monkeypatch
         blocker.listen(1)
         monkeypatch.setattr(launch, "PORT", busy_port)
         assert launch.main() == 1
+
+
+def test_live_records_ignores_hidden_eyeblink_descriptors():
+    from src.dashboard.live_records import RELATIVE_FEATURES, summarize_room
+
+    assert RELATIVE_FEATURES == ("jawOpen", "browInnerUp")
+
+    def mk(i, jaw, brow, blink=0.0):
+        return dict(
+            clip_id=f"P01-01:{i}",
+            participant_instance="P01-01",
+            window_start_sec=i * 30.0,
+            scheduled_start_sec=i * 30.0,
+            capture_epoch=0,
+            status="scored",
+            risk_score=0.05,
+            behavior={"eyeBlinkLeft": blink, "eyeBlinkRight": blink, "jawOpen": jaw, "browInnerUp": brow},
+        )
+
+    base = [mk(i, 0.002 + 0.001 * (i % 4), 0.10 + 0.05 * (i % 4), blink=0.0) for i in range(10)]
+    # Constant zero hidden eyeBlink* and a huge hidden eyeBlink* spike must not poison or trigger alerts.
+    follow = [mk(10 + j, 0.003, 0.15, blink=0.95) for j in range(3)]
+    doc = dict(room="demo", interval_seconds=30, records=base + follow)
+    refs = {("demo", "P01-01"): dict(ids=[r["clip_id"] for r in base], cutoff=270.0)}
+    rows, _, summaries = summarize_room(doc, refs)
+    assert set(summaries["P01-01"]["baseline"]) == {"jawOpen", "browInnerUp"}
+    assert all(r["deviation_status"] == "no_threshold_crossing" for r in rows[10:])
+    assert all(r["deviation_features"] == [] for r in rows[10:])
+
+
+def test_live_meeting_personal_references_collapsed_and_explains_ended_session(tmp_path, monkeypatch):
+    from src.models.dense_runtime import CHECKPOINT_SHA
+
+    monkeypatch.setattr(archive, "ROOT", tmp_path)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    room = "eg-meet-abcdef012345"
+    stamp = archive.now()
+    records = [
+        dict(
+            clip_id=f"{room}:P01:{i:04}",
+            student_id="P01",
+            participant_instance="P01-01",
+            session_id=room,
+            window_start_sec=30.0 * i,
+            window_end_sec=30.0 * i + 10.0,
+            scheduled_start_sec=30.0 * i,
+            capture_epoch=1,
+            valid_samples=32,
+            received_samples=32,
+            coverage=1.0,
+            camera_coverage=1.0,
+            face_detection_coverage=1.0,
+            risk_score=0.05,
+            threshold_alert=False,
+            status="scored",
+            observation_state="complete_observation",
+            behavior={"eyeBlinkLeft": 0.05, "eyeBlinkRight": 0.04, "jawOpen": 0.003 + 0.0005 * (i % 4), "browInnerUp": 0.15 + 0.03 * (i % 4)},
+        )
+        for i in range(15)
+    ]
+    archive.record_stage(room, "ended", stamp)
+    archive.write(tmp_path / "live_meetings", room, dict(
+        room=room, started_at=stamp, updated_at=stamp, active=False,
+        interval_seconds=30, window_seconds=10.0, checkpoint_sha256=CHECKPOINT_SHA,
+        participants={"P01": {"participant_instance": "P01-01", "permission": True, "camera_ready": True}},
+        records=records, events=[], guard_events=[], guard_status={}, raw_frames_saved=False,
+    ))
+    app = AppTest.from_file(str(ROOT / "app_final.py"), default_timeout=20)
+    app.query_params["entry"] = access.issue()
+    # Pre-seed a stale cache entry for this room to confirm eviction when disk has no references.
+    app.session_state["live_approved"] = {(room, "P01-01"): {"ids": [records[0]["clip_id"]], "cutoff": 0.0}}
+    app.run().switch_page("pages/Live_Meeting.py").run()
+    assert not app.exception
+    assert [t.label for t in app.tabs] == ["Review queue", "All observations", "Diagnostics"]
+    assert (room, "P01-01") not in app.session_state["live_approved"]
+    adv = next(e for e in app.expander if e.label == "Advanced analysis (experimental): Personal references")
+    assert any("15 scored windows contain valid descriptors, but 0 references were approved while live" in c.value for c in adv.caption)

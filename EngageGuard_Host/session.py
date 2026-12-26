@@ -23,6 +23,12 @@ from src.dashboard import archive
 
 ASSETS = {"/": "index.html", "/index.html": "index.html", "/meet.js": "meet.js",
           "/ready.js": "ready.js", "/meet.css": "meet.css"}
+GUARD_KINDS = ("keyboard_count", "sustained_sound", "page_visibility")
+VISIBILITY_REASONS = {
+    "hidden": "Meeting page hidden",
+    "returned": "Meeting page visible again",
+    "sustained_absence": "Meeting page hidden for at least the configured interval",
+}
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
@@ -64,6 +70,8 @@ class Lobby:
         self.guard_bindings = {}
         self.monitoring = {}
         self.acknowledged = {}
+        self.open_absences = {}
+        self.visibility_rates = {}
         self.issued = set()
         self.shared_issued_at = {}
         self.analyzer = None
@@ -90,7 +98,7 @@ class Lobby:
              expires=time.time()+max(0, self.deadline-time.monotonic()))
 
     def replace(self, seat):
-        if not self.active() or seat == "shared":
+        if not self.active() or getattr(self.analyzer, 'recovering', False) is True or seat == "shared":
             return
         if seat in self.codes and not self.analyzer.current(seat):
             # Shared admissions reserve a seat even while the browser is connecting.
@@ -121,6 +129,10 @@ class Lobby:
             data = await asyncio.wait_for(request.json(), 5)
         except (ValueError, TimeoutError):
             raise web.HTTPBadRequest() from None
+        if not self.active():
+            raise web.HTTPGone()
+        if getattr(self.analyzer, 'recovering', False) is True:
+            raise web.HTTPServiceUnavailable()
         if not isinstance(data, dict) or not isinstance(data.get("code"), str):
             raise web.HTTPBadRequest()
         code = data["code"].upper().replace("-", "").replace(" ", "")
@@ -163,7 +175,9 @@ class Lobby:
         if seat.startswith("P"):
             self.guard_keys[seat] = secrets.token_urlsafe(32)
             self.guard_bindings.pop(seat, None)
-            for kind in ("keyboard_count", "sustained_sound"):
+            self.open_absences.pop(seat, None)
+            self.visibility_rates.pop(seat, None)
+            for kind in GUARD_KINDS:
                 self.monitoring.pop((seat, kind), None)
                 self.last_guard.pop((seat, kind), None)
             response.headers["X-Guard-Session"] = self.guard_keys[seat]
@@ -199,7 +213,7 @@ class Lobby:
         self.guard_bindings[seat] = sid
         kind = data.get("kind")
         revision = data.get("revision")
-        if kind not in ("keyboard_count", "sustained_sound") or type(revision) is not int or not 1 <= revision <= 10**8:
+        if kind not in GUARD_KINDS or type(revision) is not int or not 1 <= revision <= 10**8:
             raise web.HTTPBadRequest()
         now = time.monotonic()
         key = seat, kind
@@ -216,15 +230,28 @@ class Lobby:
             # Heartbeats update freshness without creating activity or forcing disk writes.
             self.monitoring[key] = grant, revision, state, now
             status = self.analyzer.guard_status.setdefault(instance, {}).setdefault(kind, {})
+            if kind == "page_visibility" and (not previous or previous[1] != revision):
+                self.open_absences.pop(seat, None)
+                status.pop("page_state", None)
             status.update(state=state, at=engine.utc())
             if state == "active":
                 status["last_active_at"] = status["at"]
             return web.Response(status=204, headers={"X-Guard-Revision": str(revision)})
-        if set(data) != {"kind", "value", "threshold", "grant", "revision", "id"}:
+        if kind == "page_visibility":
+            return self.visibility_event(data, previous, seat, instance, grant, revision, now)
+        fields = {"kind", "value", "threshold", "grant", "revision", "id"}
+        # Older clients only send a total. A split must be part of the same
+        # atomic, rate-limited report, never a second event for the interval.
+        if kind == "keyboard_count" and "edit_count" in data:
+            fields.add("edit_count")
+        if set(data) != fields:
             raise web.HTTPBadRequest()
         value, threshold, event_id = data["value"], data["threshold"], data["id"]
         if (type(value) is not int or type(threshold) is not int or not isinstance(event_id, str)
                 or not re.fullmatch("[0-9a-f]{32}", event_id)):
+            raise web.HTTPBadRequest()
+        edits = data.get("edit_count")
+        if "edit_count" in fields and (type(edits) is not int or not 0 <= edits <= value):
             raise web.HTTPBadRequest()
         if not ((kind=="keyboard_count" and 0<value<=1000 and threshold==0) or
                 (kind=="sustained_sound" and -80<=threshold<=-5 and threshold<=value<=0)):
@@ -233,7 +260,7 @@ class Lobby:
                 or now-previous[3] > 35):
             raise web.HTTPForbidden()
         # Duplicate acknowledgements bypass throttling, never live consent or payload validation.
-        fingerprint = (instance, grant, revision, kind, value, threshold)
+        fingerprint = (instance, grant, revision, kind, value, threshold, edits)
         ack = {"X-Guard-Ack": event_id}
         if event_id in self.acknowledged:
             if self.acknowledged[event_id] != fingerprint:
@@ -241,12 +268,76 @@ class Lobby:
             return web.Response(status=204, headers=ack)
         if now-self.last_guard.get(key, -100) < 4:
             raise web.HTTPTooManyRequests()
-        if len(self.analyzer.guard_events) >= 4000:
-            raise web.HTTPServiceUnavailable()
         event = dict(id=event_id, at=engine.utc(), participant=seat, instance=instance, participant_instance=instance,
                      session_id=self.name, kind=kind, value=value, threshold=threshold, review_status="Awaiting review",
                      reason="Meeting-page keyboard activity in the reporting interval" if kind=="keyboard_count"
                      else "Microphone level at or above threshold for five seconds")
+        if edits is not None:
+            event.update(edit_count=edits, keydown_count=value-edits)
+        self.persist_event(event, fingerprint)
+        self.last_guard[key] = now
+        return web.Response(status=204, headers=ack)
+
+    def visibility_event(self, data, previous, seat, instance, grant, revision, now):
+        if set(data) != {"kind", "action", "id", "absence_id", "duration_ms", "observed_ms",
+                        "threshold", "revision", "grant"}:
+            raise web.HTTPBadRequest()
+        action, event_id, span = data["action"], data["id"], data["absence_id"]
+        duration, observed, limit = data["duration_ms"], data["observed_ms"], data["threshold"]
+        if (not isinstance(action, str) or action not in VISIBILITY_REASONS or
+                not all(isinstance(i, str) and re.fullmatch("[0-9a-f]{32}", i) for i in (event_id, span)) or
+                type(observed) is not int or not 0 < observed < 10**13 or
+                type(limit) is not int or not 1 <= limit <= 3600 or
+                (duration is not None and (type(duration) is not int or not 0 <= duration <= 86400000)) or
+                (action == "hidden" and (event_id != span or duration is not None)) or
+                (action == "sustained_absence" and (duration is None or duration < 1000*limit))):
+            raise web.HTTPBadRequest()
+        if not previous or previous[1:3] != (revision, "active") or now-previous[3] > 35:
+            raise web.HTTPForbidden()
+        fingerprint = (instance, grant, revision, "page_visibility", action, span, observed, duration, limit)
+        ack = {"X-Guard-Ack": event_id}
+        if event_id in self.acknowledged:
+            if self.acknowledged[event_id] != fingerprint:
+                raise web.HTTPConflict()
+            return web.Response(status=204, headers=ack)
+        # A quick hide/return is two real changes. Use a bounded burst limit
+        # instead of applying the periodic sensors' four-second spacing.
+        recent = [stamp for stamp in self.visibility_rates.get(seat, ()) if now-stamp < 10]
+        if len(recent) >= 30:
+            raise web.HTTPTooManyRequests()
+        active = self.open_absences.get(seat)
+        scope = (instance, grant, revision, span, limit)
+        if action == "hidden":
+            if active:
+                raise web.HTTPConflict()
+            updated = (scope, observed, None)
+        else:
+            if not active or active[0] != scope:
+                raise web.HTTPConflict()
+            _, start, warned = active
+            if duration is not None and (abs(observed-start-duration) > 1100 or
+                                         (warned is not None and duration < warned)):
+                raise web.HTTPBadRequest()
+            if action == "sustained_absence" and warned is not None:
+                raise web.HTTPConflict()
+            updated = None if action == "returned" else (scope, start, duration)
+        event = dict(id=event_id, at=engine.utc(), participant=seat, instance=instance,
+                     participant_instance=instance, session_id=self.name, kind="page_visibility",
+                     action=action, absence_id=span, observed_ms=observed, duration_ms=duration,
+                     threshold=limit, reason=VISIBILITY_REASONS[action], review_status="Awaiting review")
+        self.persist_event(event, fingerprint)
+        self.visibility_rates[seat] = recent + [now]
+        if updated:
+            self.open_absences[seat] = updated
+        else:
+            self.open_absences.pop(seat, None)
+        status = self.analyzer.guard_status[instance]["page_visibility"]
+        status.update(page_state="hidden" if updated else "visible", at=event["at"])
+        return web.Response(status=204, headers=ack)
+
+    def persist_event(self, event, fingerprint):
+        if len(self.analyzer.guard_events) >= 4000:
+            raise web.HTTPServiceUnavailable()
         self.analyzer.guard_events.append(event)
         try:
             if self.analyzer.save() is False:
@@ -254,9 +345,7 @@ class Lobby:
         except OSError:
             self.analyzer.guard_events.pop()
             raise web.HTTPServiceUnavailable() from None
-        self.last_guard[key] = now
-        self.acknowledged[event_id] = fingerprint
-        return web.Response(status=204, headers=ack)
+        self.acknowledged[event["id"]] = fingerprint
 
     def application(self):
         app = web.Application(client_max_size=512)
@@ -277,6 +366,53 @@ async def headers(request, response):
         "connect-src 'self' wss://*.livekit.cloud https://*.livekit.cloud; "
         "media-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'none'; "
         "base-uri 'none'; form-action 'self'"})
+
+
+async def verify_observer(profile, analyzer):
+    """Resolve a stale SDK roster after reconnect. Only the RTC participant
+    objects can authorise camera and Guard processing, never the REST result."""
+    previous = analyzer.room
+    await asyncio.sleep(1)  # allow participant events from the resume to settle
+    if analyzer.stopped or not analyzer.recovering:
+        return
+    for attempt in range(2):
+        try:
+            async with api.LiveKitAPI(profile["url"], profile["key"], profile["secret"]) as cloud:
+                roster = await asyncio.wait_for(cloud.room.list_participants(
+                    api.ListParticipantsRequest(room=analyzer.name)), 6)
+            def members(participants):
+                # Compare transiently. Never copy REST attributes into RTC state or archives.
+                return {(p.identity, p.sid, p.attributes.get(engine.FLAG), p.attributes.get(engine.GUARD_GRANT))
+                        for p in participants if engine.pseudonym(p.identity)}
+            if members(roster.participants) == members(previous.remote_participants.values()):
+                return
+            break
+        except (OSError, TimeoutError, api.TwirpError) as exc:
+            if isinstance(exc, api.TwirpError) and exc.code == "not_found":
+                analyzer.stop()
+                return
+            if attempt == 0:
+                await asyncio.sleep(1)
+            else:
+                # Unavailability alone never authorises a replacement room.
+                # The SDK still checks the current connection and consent.
+                analyzer.event("observer", "roster_check_unavailable")
+                return
+    if analyzer.stopped or not analyzer.recovering or analyzer.room is not previous:
+        return
+    analyzer.event("observer", "refreshing_roster")
+    # A fresh observer connection has no publishing privileges. No guest
+    # token is reissued and neither the seat nor Guard bindings are modified.
+    fresh = rtc.Room()
+    analyzer.room = fresh
+    analyzer.register()
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(previous.disconnect(), 5)
+    if analyzer.stopped or not analyzer.recovering:
+        return
+    token = signed(profile, analyzer.name, "engageguard-observer", observer=True)
+    await asyncio.wait_for(fresh.connect(profile["url"], token,
+                           options=rtc.RoomOptions(auto_subscribe=False)), 30)
 
 
 async def close_cloud(profile, room, issued):
@@ -406,6 +542,14 @@ async def run(count, interval, minutes):
         room, analyzer = await engine.connect_observer(rtc, profile["url"], token, name,
                                                        interval, minutes*60)
         stage = "analysis"
+        async def refresh_observer():
+            nonlocal room
+            try:
+                await verify_observer(profile, analyzer)
+            finally:
+                room = analyzer.room
+
+        analyzer.verify_recovery = refresh_observer
         analyzer.start, analyzer.started_at = time.monotonic(), engine.utc()
         lobby.deadline = analyzer.start + minutes*60
         lobby.analyzer = analyzer

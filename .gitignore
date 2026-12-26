@@ -78,3 +78,6 @@ models/finetuned/
 *.wav
 *.pfx
 *.pem
+
+# Generated layout evidence remains on the demonstration laptop
+/docs/ui_redesign/

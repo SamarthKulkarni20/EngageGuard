@@ -1,15 +1,17 @@
 import json
+import re
+import engageguard_ready as ui
 import pandas as pd
 import streamlit as st
 from src.dashboard import archive
-from engageguard_ready import monitoring
+from engageguard_ready import analytics, monitoring
 from src.dashboard.live_records import summarize_room
 from src.models.dense_runtime import CHECKPOINT_SHA
 
 
 def show():
-    st.subheader("Saved sessions")
-    selection=st.selectbox("Session source",["All sources","Live meeting","Video replay","Webcam"])
+    source, choice=st.columns([1,2])
+    selection=source.selectbox("Session source",["All sources","Live meeting","Video replay","Webcam"])
     sessions=[]
     for key in archive.entries():
         try:
@@ -17,56 +19,100 @@ def show():
             if selection=="All sources" or selection==kind:
                 sessions.append((doc.get("started_at") or "",key,kind,status,doc))
         except (KeyError,TypeError,ValueError,OSError):
-            st.warning(f"Could not read {key}. Its stored file has been preserved.")
+            st.warning("A saved session could not be read. Its original file has been preserved.")
     if not sessions:
-        st.caption("No saved sessions match this selection.")
+        ui.notice("No sessions here yet", "Completed meetings, video and webcam analyses appear here. Try another source or start a session.")
         return
     sessions.sort(key=lambda item:item[:2],reverse=True)
-    index=st.selectbox("Saved session",range(len(sessions)),format_func=lambda i:
-        f"{sessions[i][0][:19].replace('T',' ')} UTC · {sessions[i][2]} · {sessions[i][1]}")
+    def name(i):
+        stamp,key,kind,status,doc=sessions[i]
+        ident=''
+        if kind!='Live meeting' and doc.get('records'):
+            ident=' · '+str(doc['records'][0].get('session_id',''))
+        return f"{ui.stamp(stamp)} · {kind}{ident} · {status.replace('_',' ').capitalize()}"
+    index=choice.selectbox("Saved session", range(len(sessions)), format_func=name)
     date,key,kind,status,doc=sessions[index]
     rows=doc.get("records",[])
-    scored=sum(r.get("risk_score") is not None for r in rows)
-    st.write(f"{status} · {len(rows)} completed windows · {scored} scored")
     if kind=="Live meeting" and doc.get("checkpoint_sha256")==CHECKPOINT_SHA:
         try:
             rows,queue,refs=summarize_room(doc,archive.approved(key))
         except (ValueError,KeyError,TypeError,OSError):
             st.warning("This snapshot has incomplete review data. The original records are available below.")
             queue={}
-        st.page_link("pages/Live_Meeting.py",label="Inspect live analytics and references",query_params={"room":key})
+
     else:
         queue=doc.get("queue",{})
-    if not scored:
-        reasons={r.get("reason") or r.get("status") for r in rows}
-        events=[e.get("event","") for e in doc.get("events",[])]
-        if any("permission_denied" in e for e in events):
-            reasons.add("Observation permission was off during the session")
-        if "permission_granted_camera_unavailable" in events:
-            reasons.add("The camera was unavailable while observation was permitted")
-        if "permission_withdrawn" in events: reasons.add("Participant withdrew permission")
-        if any(e.startswith("window_error_") for e in events): reasons.add("Analyzer reported a window error")
-        if any("cancelled" in e for e in events): reasons.add("Observation window cancelled")
-        if not rows: reasons.add("No completed observation windows recorded")
-        st.caption(" · ".join(sorted(str(v).replace("_"," ") for v in reasons if v)))
     if doc.get("guard_events"):
-        st.subheader("Student-reported Guard activity")
         doc["guard_events"] = archive.guard_rows(doc)
-        monitoring.timeline(doc, doc["guard_events"])
-        st.download_button("Export Guard reports CSV",pd.DataFrame(doc["guard_events"]).to_csv(index=False),
-                           key+"-guard.csv","text/csv",key="history_guard_csv")
-    if doc.get("guard_status"):
-        with st.expander("Last reported Guard status"):
-            st.dataframe([{"Participant": who, "Channel": kind, "State": info["state"].replace("_", " "),
-                           "Updated UTC": info["at"][:19], "Last active UTC": info.get("last_active_at", "")[:19]}
-                          for who, channels in doc["guard_status"].items() for kind, info in channels.items()],
-                         hide_index=True,width="stretch")
+    # A rejoin creates a new observation stream but occupies the same student seat.
+    people = {r['student_id'] for r in rows if r.get('student_id')}
+    if kind == 'Live meeting':
+        people.update(doc.get('participants', {}))
+        for entry in rows + doc.get('guard_events', []) + doc.get('events', []):
+            seat = entry.get('participant') or entry.get('participant_instance') or ''
+            match = re.fullmatch(r'(P[0-9]+)(?:-[0-9]+)?', str(seat))
+            if match:
+                people.add(match.group(1))
+    actual = analytics.completed(rows)
+    scored = sum(analytics.score(r) is not None for r in actual)
+    duration = monitoring.session_time(doc)
+    if kind != 'Live meeting':
+        seconds = max((r["window_end_sec"] for r in actual if analytics.finite(r.get("window_end_sec"))),default=None)
+        duration = f"{int(seconds)//60}:{int(seconds)%60:02d}" if seconds is not None else "—"
+    events = doc.get("guard_events", [])
+    ui.metrics([("Duration" if kind=='Live meeting' else "Last window end",duration),
+                ("Participants seen",len(people) or "—"), ("Scored",f"{scored} / {len(actual)}"),
+                ("Open reports",sum(e['review_status']!='Reviewed' for e in events) if kind=='Live meeting' else "—")])
+    if kind == "Live meeting":
+        st.caption(monitoring.overview_note(doc, rows, events))
+    exports = st.container(horizontal=True)
+    overview, activity, details = st.tabs(["Observations","Guard activity","Session details"])
+    with overview:
+        if actual:
+            selected = analytics.charts(actual, interval=doc.get('interval_seconds'), key="charts-history-"+key)
+            monitoring.quality_hint(selected)
+            monitoring.participant_table(actual, events if kind == 'Live meeting' else None)
+            monitoring.observations(selected)
+            if queue.get('selected'):
+                st.caption(f"{len(queue['selected'])} selected for priority review. See measurement details for rank.")
+        else:
+            st.caption("No observations saved for this session.")
+    with activity:
+        if doc.get("guard_events"):
+            st.subheader("Student-reported Guard activity")
+            summaries = doc["guard_summary"] = monitoring.guard_groups(events)
+            for who, totals in summaries.items():
+                st.caption(f"{who} · {monitoring.activity_line(totals)}")
+            monitoring.timeline(doc, events)
+            # Keep one CSV row per real event. Prefix repeated connection totals
+            # so a warning is never mistaken for a second completed absence.
+            export_rows = []
+            for event in events:
+                who = event.get("participant_instance") or event.get("participant")
+                totals = {"connection_"+k:v for k,v in summaries.get(who, {}).items()}
+                export_rows.append(dict(event, **totals))
+            exports.download_button("Guard CSV",pd.DataFrame(export_rows).to_csv(index=False),
+                                    key+"-guard.csv","text/csv",key="history_guard_csv")
+        else:
+            st.caption("No Guard reports recorded.")
+        if doc.get("guard_status"):
+            with st.expander("Last reported Guard status"):
+                st.dataframe([{"Participant": who, "Channel": kind.replace('_',' '), "State": info["state"].replace("_", " "),
+                               "Updated UTC": info["at"][:19], "Last active UTC": info.get("last_active_at", "")[:19]}
+                              for who, channels in doc["guard_status"].items() for kind, info in channels.items()],
+                             hide_index=True,width="stretch")
     if rows:
         df=pd.DataFrame(rows)
-        cols=[c for c in ("clip_id","status","observation_state","reason","received_samples","valid_samples","camera_coverage","face_detection_coverage","source_resolution","risk_score","review_rank","deviation_status","processing_seconds","threshold_alert",*monitoring.SIGNALS) if c in df]
-        st.dataframe(df[cols],hide_index=True,width="stretch")
-        st.download_button("Export session CSV",df[cols].to_csv(index=False),key+".csv","text/csv",key="history_csv")
-    st.download_button("Export session JSON",json.dumps(dict(doc,records=rows,queue=queue),allow_nan=False,indent=2),key+".json","application/json",key="history_json")
+        cols=[c for c in ("clip_id","participant_instance","student_id","window_start_sec","window_end_sec","status","observation_state","reason",*monitoring.PIPELINE,"valid_samples","camera_coverage","face_detection_coverage","source_resolution","risk_score","review_rank","deviation_status","processing_seconds","threshold_alert",*monitoring.SIGNALS) if c in df]
+        exports.download_button("Observation CSV",df[cols].to_csv(index=False),key+".csv","text/csv",key="history_csv")
+    exports.download_button("Export session JSON",json.dumps(dict(doc,records=rows,queue=queue),allow_nan=False,indent=2),key+".json","application/json",key="history_json")
+    with details:
+        st.caption(f"Session ID · {key}")
+        if kind=="Live meeting" and doc.get("checkpoint_sha256")==CHECKPOINT_SHA:
+            st.page_link("pages/Live_Meeting.py",label="See review queue and references",query_params={"room":key})
+        if rows:
+            with st.expander("Observation diagnostics"):
+                st.dataframe(df[[c for c in cols if c not in monitoring.SIGNALS]],hide_index=True,width='stretch')
     with st.expander("Delete saved session"):
         confirm=st.checkbox("Permanently delete these saved records",key="delete_"+key)
         if st.button("Delete from history",disabled=not confirm):

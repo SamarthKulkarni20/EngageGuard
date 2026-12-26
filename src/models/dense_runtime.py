@@ -102,9 +102,11 @@ def observe(*, source='video', path=None, mode='periodic', interval=60, windows=
     if not exe.is_file(): raise FileNotFoundError(exe)
     payload=dict(config,source=source,path=str(path) if path else None, mode=mode,interval=interval,windows=windows,camera=int(camera))
     tick=time.perf_counter()
+    worker_env = {k: v for k, v in os.environ.items() if not k.startswith(('LIVEKIT_', 'NGROK_', 'TUNNEL_TOKEN'))}
+    worker_env.update(OMP_NUM_THREADS='4', MKL_NUM_THREADS='4')
     worker=subprocess.run([str(exe),'-m','src.models.dense_worker'],cwd=PROJECT,input=json.dumps(payload),
                           text=True,capture_output=True,timeout=max(120,windows*interval+120),check=False,
-                          env=dict(os.environ,OMP_NUM_THREADS='4',MKL_NUM_THREADS='4'))
+                          env=worker_env)
     if worker.returncode: raise RuntimeError('Geometry worker failed: '+worker.stderr[-2000:])
     raw=json.loads(worker.stdout)
     if raw['names']!=config['names'] or raw['protocol']!=PROTOCOL: raise ValueError('Worker schema mismatch')

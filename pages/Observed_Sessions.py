@@ -3,10 +3,10 @@ import engageguard_ready as ui
 from engageguard_ready.history import show
 from EngageGuard_Host.access import require_instructor
 
-st.set_page_config(page_title="EngageGuard | Observed sessions",layout="wide")
+st.set_page_config(page_title="EngageGuard | Saved sessions",layout="wide")
 ui.apply()
 require_instructor()
 with st.sidebar:
     ui.navigation()
-ui.title("Observed sessions","Browse retained meetings and local observations.")
+ui.title("Saved sessions","Review saved results and export reports. Start times are local.")
 show()

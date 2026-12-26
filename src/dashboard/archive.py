@@ -169,8 +169,12 @@ def guard_pending(doc):
         if status != "Reviewed":
             stamp = str(event.get("at", ""))[:19].replace("T", " ")
             kind = "Sound warning" if event.get("kind") == "sustained_sound" else "Keyboard activity"
+            if event.get("kind") == "page_visibility":
+                kind = {"hidden": "Page hidden", "returned": "Page visible",
+                        "sustained_absence": "Absence warning"}.get(event.get("action"), "Visibility")
             who = event.get("participant_instance") or event.get("participant", "?")
-            label = f"{stamp} UTC · {who} · {kind} · {event.get('value','')} · {status}"
+            value = f" · {event['value']}" if event.get("value") is not None else ""
+            label = f"{stamp} UTC · {who} · {kind}{value} · {status}"
             items.append((key, label))
     return items
 

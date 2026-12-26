@@ -126,9 +126,13 @@ class SamplingWindow:
         times = [s.elapsed if s else None for s in self.behaviour]
         visual = visual_summary([r.get("values") for r in dense], names, [r.get("pose") for r in dense],
                                 timestamps=times, hz=self.hz,
+                                track_eyes=False,
                                 orientations=[s.orientation if s else None for s in self.behaviour])
         latency = [s.latency for s in self.behaviour if s and s.detection]
         visual.update(
+            single_face_samples=sum(r.get("faces") == 1 for r in model),
+            geometry_samples=sum(r.get("values") is not None for r in model),
+            unprocessed_samples=sum(s is not None and not r for s, r in zip(self.model, model)),
             no_face_samples=sum(r.get("faces") == 0 for r in model),
             multiple_face_samples=sum(r.get("faces", 0) > 1 for r in model),
             behaviour_target_hz=self.hz, behaviour_effective_hz=measured/WINDOW,

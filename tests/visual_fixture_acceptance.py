@@ -15,7 +15,7 @@ from livekit_analyzer import PersistentWorker, pack_slots, normalize_frame
 from src.models.dense_runtime import DATA, configuration, indices
 from src.models.dense_worker import detected_coefficients
 from src.models.live_sampling import SamplingWindow
-from src.models.visual_signals import eye_ratios, head_rotation
+from src.models.visual_signals import eye_ratios, head_rotation, visual_summary
 
 
 async def run():
@@ -39,7 +39,7 @@ async def run():
     n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     model = set(indices(n))
     samples = set(np.floor((np.arange(100)+.5)*n/100).astype(int))
-    selected, coefficients, pairs = [], [], []
+    selected, coefficients, pairs, eye_rows, ratios = [], [], [], [], []
     try:
         with vision.FaceLandmarker.create_from_options(opts) as detect:
             for i in range(n):
@@ -55,6 +55,8 @@ async def run():
                         if ears:
                             blinks = [values[cfg["names"].index("eyeBlink"+side)] for side in ("Left","Right")]
                             pairs.append([np.mean(ears), np.mean(blinks)])
+                            eye_rows.append(values)
+                            ratios.append(ears)
                     if i in model:
                         assert head_rotation(r) is not None
                         selected.append((w,h,cv2.cvtColor(frame,cv2.COLOR_BGR2RGBA).tobytes()))
@@ -77,9 +79,18 @@ async def run():
         assert a["risk_score"] == b["risk_score"] and a["valid_samples"] == 32
         visual=live["visual"]
         assert visual["head_motion_pairs"] > 0
+        assert len(eye_rows) == visual["behaviour_samples"] == 100
+        assert visual["sampled_blink_events"] is None and visual["eye_valid_samples"] is None
+        assert reference["visual"]["sampled_blink_events"] is None
+        assert visual["single_face_samples"] == visual["geometry_samples"] == 32
+        # Retain the former detector only for offline comparisons.
+        research = visual_summary(eye_rows, cfg["names"], [None]*100, apertures=ratios,
+                                  timestamps=[i/10 for i in range(100)], hz=10)
+        assert research["aperture_confirmed_events"] >= 1
+        assert "aperture" not in visual and "aperture" not in a
         print("Model parity 32/32, score delta", abs(a["risk_score"]-b["risk_score"]),
               "upright samples", visual["behaviour_samples"], "motion pairs", visual["head_motion_pairs"],
-              "eye seconds", visual["eye_valid_seconds"])
+              "production eye processing off")
         corr=np.corrcoef(np.array(pairs).T)[0,1]
         assert math.isfinite(corr)
         print("Unlabelled EAR and blink coefficient means, paired samples",len(pairs),

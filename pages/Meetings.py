@@ -31,22 +31,9 @@ except Exception:
 
 with st.sidebar:
     ui.navigation()
-    st.html('<div class="eg-section">Connection status</div>')
-    profile, base = profile_status()
-    info = host.status()
-    st.caption(f"LiveKit: {'Configured' if profile == 'saved' else 'Needs attention' if profile == 'invalid' else 'Not configured'}")
-    st.caption(f"Tunnel: {tstore.PROVIDER_LABELS[_saved_tunnel['provider']].split(' (')[0]}")
-    if profile == "saved":
-        st.caption("LiveKit credentials stay encrypted in Windows DPAPI on this account.")
-    elif profile == "invalid":
-        st.warning("The saved LiveKit profile needs attention. Open Connection settings.")
-    if st.button("Edit LiveKit credentials", icon=":material/settings:", width="stretch",
-                 disabled=info["running"] or info["editing"]):
-        host.settings()
-        st.rerun()
-    st.caption("Share only the student invitation. Keep the instructor link private.")
+profile, base = profile_status()
+info = host.status()
 
-ui.title("Meetings", "Host a private session for adult volunteers, and review their authorized observations.")
 MESSAGES = {
     "settings_error": "Couldn’t open settings. Check the LiveKit Python environment and Tkinter.",
     "runtime_error": "A local Python environment is missing. Restore .venv, .venv-livekit and .venv-geometry.",
@@ -64,10 +51,10 @@ MESSAGES = {
 }
 PROGRESS = {
     "lobby": "Opening the private guest page…",
-    "checkpoint": "Verifying the frozen model…",
-    "tunnel": "Establishing the public guest tunnel and verifying connectivity…",
-    "connection": "Connecting the observer to LiveKit… This can take up to two minutes.",
-    "closing": "Stopping observation, closing the tunnel, and closing the room…",
+    "checkpoint": "Preparing observations…",
+    "tunnel": "Checking the student invitation link…",
+    "connection": "Connecting to the room… This can take up to two minutes.",
+    "closing": "Ending the meeting and saving observations…",
 }
 
 
@@ -84,78 +71,19 @@ def snapshot(room):
     return None
 
 
-def _render_status_strip(current, diag):
-    tinfo = current.get("tunnel") or {}
-    provider = tinfo.get("provider") if current["running"] else _saved_tunnel["provider"]
-    guest_state = "Running" if current["running"] else ("Port busy" if diag["guest_local"] == "port_busy" else "Standby")
-    if diag.get("checked_network"):
-        net_label = "Online" if diag["internet"] == "reachable" else "Offline"
-        lk_map = {"reachable": "Reachable", "missing": "Not set", "dns_error": "DNS error", "unreachable": "Unreachable", "invalid_url": "Invalid URL"}
-        lk_label = "Connected" if (current["running"] and current["state"] == "live") else lk_map.get(diag["livekit_host"], "Unknown")
-    else:
-        net_label = "Not checked"
-        lk_label = "Connected" if (current["running"] and current["state"] == "live") else ("Configured" if profile == "saved" else "Not set")
-    if provider == "local":
-        tun_label = "Local-only"
-    elif current["running"]:
-        tun_label = {"ready": "Ready", "connecting": "Connecting", "verifying": "Verifying", "disconnected": "Disconnected", "error": "Error"}.get(tinfo.get("state"), "Starting")
-    elif current["state"] == "tunnel_error":
-        tun_label = "Error"
-    else:
-        tun_label = "Standby" if diag.get("executable") else "CLI missing"
-    meeting_label = "Live" if (current["running"] and current["state"] == "live") else ("Starting" if current["running"] else ("Ready" if profile == "saved" else "Setup needed"))
-    public_url = (current["base"] if current["running"] else tstore.effective_default_base(_saved_tunnel, base))
-    if provider == "cloudflare_quick" and not current["running"]:
-        public_url = "Assigned on start"
-    cols = st.columns(5)
-    cols[0].metric("Workspace", "Ready")
-    cols[1].metric("Guest gateway", guest_state)
-    cols[2].metric("Internet / LiveKit", f"{net_label} · {lk_label}")
-    cols[3].metric("Public tunnel", tun_label)
-    cols[4].metric("Meeting", meeting_label)
-    st.caption(f"Guest address: `{public_url}` · Provider: {tstore.PROVIDER_LABELS.get(provider, provider).split(' (')[0]}")
-    if tinfo.get("state") in ("disconnected", "error") and tinfo.get("detail"):
-        st.warning(tinfo["detail"])
-    bar_l, bar_r = st.columns([1, 1])
-    if bar_l.button("Test connection", icon=":material/network_check:", width="stretch"):
-        st.session_state["eg_diagnostics"] = run_diagnostics(current, network=True)
-        st.rerun()
-    can_reconnect = current["running"] and current["state"] == "live" and provider != "local" and tinfo.get("state") != "ready"
-    if can_reconnect and bar_r.button("Reconnect", icon=":material/refresh:", width="stretch"):
-        host.reconnect_tunnel()
-        st.rerun()
-    elif current["running"] and current["state"] == "live" and current["codes"].get("shared"):
-        bar_r.caption("Use the copy icon on the student invitation below to share.")
-    if diag.get("checked_network") and diag.get("public_url_check"):
-        st.caption("Public URL probe: " + ("Reachable" if diag["public_url_check"] == "reachable" else diag["public_url_check"]))
-
-
 def _render_connection_settings(current):
     if _tunnel_load_error:
         st.warning(_tunnel_load_error)
     expanded = (profile != "saved") or bool(_tunnel_load_error) or (current["state"] == "tunnel_error")
-    with st.expander("Connection settings", expanded=expanded):
-        st.caption("Configure LiveKit and your guest tunnel once. Credentials are stored with Windows DPAPI on this account and never echoed to the browser.")
-        lc, rc = st.columns(2)
-        with lc:
-            st.markdown("**LiveKit project**")
-            st.caption(f"Status: {'Saved' if profile == 'saved' else 'Invalid profile' if profile == 'invalid' else 'Not configured'}")
-            if st.button("Edit LiveKit credentials" if profile == "saved" else "Configure LiveKit",
-                         key="conn_edit_lk", disabled=current["running"] or current["editing"]):
+    with st.expander("Connection settings", expanded=expanded, icon=":material/settings:"):
+        st.caption("Settings belong to this Windows account. Saved secrets stay encrypted. Leave a saved token blank to keep it.")
+        if profile == 'saved':
+            st.write("**LiveKit** · Credentials saved")
+            if st.button("Edit LiveKit credentials", key="conn_edit_lk", disabled=current["running"] or current["editing"]):
                 host.settings()
                 st.rerun()
-        with rc:
-            st.markdown("**Quick mode**")
-            if st.button("Use local-only mode", disabled=current["running"] or _saved_tunnel["provider"] == "local"):
-                try:
-                    tstore.save_config(dict(tstore.DEFAULT_CONFIG))
-                except (ValueError, OSError) as exc:
-                    st.error(f"Could not save local-only mode: {exc}")
-                else:
-                    st.session_state.pop("eg_diagnostics", None)
-                    st.rerun()
         st.divider()
-        st.markdown("**Public guest tunnel** (exposes only `127.0.0.1:8765`, never Studio `8541`)")
+        st.markdown("**Guest access**")
         providers = list(tstore.PROVIDERS)
         cur_idx = providers.index(_saved_tunnel["provider"]) if _saved_tunnel["provider"] in providers else 0
         chosen = st.selectbox(
@@ -174,26 +102,22 @@ def _render_connection_settings(current):
             tok_label = "ngrok authtoken (optional if already configured via ngrok CLI)" if chosen == "ngrok" else "Cloudflare Tunnel token"
             token_input = st.text_input(
                 tok_label, value="", type="password",
-                key=f"tunnel_tok_{chosen}_{int(bool(saved_flag))}",
+                key=f"tunnel_tok_{chosen}_{st.session_state.get('token_revision', 0)}",
                 placeholder="Saved securely — leave blank to keep" if saved_flag else "Paste token once (stored encrypted)",
                 disabled=current["running"],
             )
         if chosen != "local":
-            with st.container():
-                exe_info = None
-                exe_err = None
-                try:
-                    exe_info = find_executable(chosen, _saved_tunnel.get("executable", ""))
-                except (ValueError, FileNotFoundError) as exc:
-                    exe_err = str(exc)
-                acode, adetail = tstore.auth_status(dict(_saved_tunnel, provider=chosen))
-                st.caption(f"CLI installation: {'Installed (`' + exe_info + '`)' if exe_info else ('Issue: ' + exe_err if exe_err else 'Not installed — see docs/FIRST_TIME_SETUP.md')}")
-                st.caption(f"Authentication: {adetail}")
             with st.expander("Advanced options"):
+                try:
+                    exe = find_executable(chosen, _saved_tunnel.get("executable", ""))
+                    st.caption(f"Installed at {exe}" if exe else "Install the provider software before hosting.")
+                except (ValueError, FileNotFoundError) as exc:
+                    st.warning(str(exc))
+                st.caption(tstore.auth_status(dict(_saved_tunnel, provider=chosen))[1])
                 if chosen == "cloudflare_named":
                     tunnel_name = st.text_input("Existing named tunnel (optional, instead of token)", value=_saved_tunnel.get("tunnel_name", ""), disabled=current["running"])
                 exe_override = st.text_input("Executable path override (optional; do not use Downloads)", value=_saved_tunnel.get("executable", ""), disabled=current["running"])
-        if st.button("Save tunnel settings", type="primary", disabled=current["running"]):
+        if st.button("Save tunnel settings", disabled=current["running"]):
             new_cfg = {
                 "provider": chosen,
                 "domain": domain_val,
@@ -210,14 +134,148 @@ def _render_connection_settings(current):
                 st.error(str(exc))
             else:
                 st.session_state.pop("eg_diagnostics", None)
-                st.success("Tunnel settings saved securely with Windows DPAPI.")
+                st.session_state["token_revision"] = st.session_state.get("token_revision", 0) + 1
                 st.rerun()
         if tstore.has_saved_config():
-            confirm_clear = st.checkbox("Confirm clearing saved tunnel configuration (preserves LiveKit credentials and saved observations)", key="confirm_clear_tunnel", disabled=current["running"])
+            confirm_clear = st.checkbox("Confirm clearing saved tunnel settings and switching to local access", key="confirm_clear_tunnel", disabled=current["running"])
             if st.button("Clear tunnel configuration", disabled=not confirm_clear or current["running"]):
                 tstore.clear_config()
                 st.session_state.pop("eg_diagnostics", None)
                 st.rerun()
+
+
+        st.divider()
+        if st.button("Test connection", icon=":material/network_check:"):
+            with st.spinner("Checking access…"):
+                st.session_state.eg_diagnostics = run_diagnostics(current, network=True)
+        diag = st.session_state.get("eg_diagnostics")
+        if diag:
+            st.caption("Last connection test")
+            st.table([{"Check": label, "Result": str(diag.get(key) or "Not checked").replace("_", " ")}
+                      for label, key in (("Internet", "internet"), ("LiveKit", "livekit_host"),
+                                         ("Guest service", "guest_local"), ("Public address", "public_url_check"))])
+        st.caption("Only the guest page on port 8765 can be shared. Keep Studio on port 8541 private.")
+
+
+def new_meeting(current):
+    left, right = st.columns([1.6, 1], gap="medium")
+    with left, st.container(key="host_panel"):
+        st.subheader("New meeting")
+        if profile != "saved":
+            st.write("Connect your LiveKit project to host a meeting. Local analysis and saved sessions are available now.")
+            if st.button("Set up LiveKit", type="primary"):
+                host.settings()
+                st.rerun()
+        else:
+            a, b = st.columns(2, vertical_alignment="bottom")
+            seats = a.selectbox("Student seats", [2, 3, 4], help="Your instructor seat is separate.")
+            minutes = b.number_input("Duration (minutes)", 1, 30, 15)
+            interval = st.number_input("Observation interval (seconds)", 15, 300, 60,
+                                       help="Each observation lasts 10 seconds. The room closes after 120 observations or when time runs out.")
+            if st.button("Start meeting", icon=":material/videocam:", type="primary", width="stretch"):
+                host.start(seats, interval, minutes)
+                st.rerun()
+    with right:
+        if profile == 'saved':
+            st.html(f"""<section class="eg-plan"><h3>Session preview</h3>
+                <div class="eg-cycle">
+                    <div class="eg-ring" style="--share:{3600/interval:.2f}deg" aria-hidden="true"><b>10s</b></div>
+                    <div><strong>Every {interval}s</strong>
+                    <p>10s of video per observation</p><p>{interval-10}s between windows</p></div>
+                </div>
+                <div class="eg-plan-facts"><span>{seats} student seats</span><span>{minutes} min</span></div>
+                <p>Students choose what to share. For clearer observations, keep one face in view with light from the front.</p>
+                </section>""")
+        else:
+            ui.notice("Hosting a session", "After setup, start a meeting to get a shared student invitation and a private instructor link.")
+    _render_connection_settings(current)
+
+
+def controls(current, room):
+    left, middle, right = st.columns([1, 1, .8], vertical_alignment="center")
+    presenter = current["codes"].get("instructor")
+    if presenter:
+        left.link_button("Enter as instructor", LOCAL_BASE+"#code="+presenter, type="primary", width="stretch")
+    elif left.button("Renew instructor link", width="stretch"):
+        host.send("REPLACE instructor", room)
+    middle.page_link("pages/Live_Meeting.py", query_params={"room":room}, label="View live analytics", icon=":material/monitoring:")
+    if right.button("End meeting", icon=":material/call_end:", width="stretch"):
+        st.session_state["confirm_end"] = room
+
+
+def live(current, room):
+    doc = snapshot(room)
+    remaining = max(0, int(current["expires"]-time.time()))
+    tunnel = current.get("tunnel") or {}
+    if tunnel.get("provider") not in ("local", None) and tunnel.get("state") != "ready":
+        st.warning(tunnel.get("detail") or "Remote guests may be unable to join. Reconnect guest access.")
+        if st.button("Reconnect", icon=":material/refresh:"):
+            host.reconnect_tunnel()
+    if doc is None or not remaining:
+        st.warning("Waiting for a current room update. Invitations are temporarily hidden.")
+        if st.button("End meeting"):
+            st.session_state["confirm_end"] = room
+    else:
+        people = doc["participants"]
+        seats = [s for s in current["codes"] if s.startswith("P")]
+        issued = set(current.get("issued", []))
+        ui.metrics([("Time left", f"{remaining//60}:{remaining%60:02}"), ("Present", f"{len(people)} / {len(seats)}"),
+                    ("Permission granted", sum(p["permission"] is True for p in people.values())),
+                    ("Observations", len(doc["records"]))])
+        controls(current, room)
+    if st.session_state.get("confirm_end") == room:
+        st.warning("End this meeting for everyone? Completed observations will remain in session history.")
+        yes, no = st.columns(2)
+        if yes.button("End for everyone", type="primary"):
+            host.send("STOP", room)
+            st.session_state.pop("confirm_end", None)
+            st.rerun()
+        if no.button("Keep meeting open"):
+            st.session_state.pop("confirm_end", None)
+            st.rerun()
+    if doc is None or not remaining:
+        return
+    with st.container(key="invite"):
+        st.subheader("Shared student invitation")
+        shared = current["codes"].get("shared")
+        if shared:
+            st.caption("This link works only on this computer." if current["base"] == LOCAL_BASE else
+                       "Use the copy button to invite students. Keep the instructor link private.")
+            st.code(current["base"]+"#code="+shared, language=None, wrap_lines=True)
+            st.link_button("Join on this computer", LOCAL_BASE+"#code="+shared)
+        else:
+            st.info("Shared invitation disabled.")
+        with st.expander("Manage invitations"):
+            st.link_button("Open guest page", current["base"])
+            if shared and st.button("Revoke shared link"):
+                host.send("REVOKE_SHARED", room)
+            if st.button("Generate new shared link"):
+                host.send("ROTATE_SHARED", room)
+    st.subheader("Student seats")
+    st.caption("Assigned seats stay reserved. Send a recovery link only to the original student.")
+    for seat in seats:
+        code = current["codes"].get(seat)
+        if seat in people:
+            st.write(f"**{seat}** · Present · Observation " + ("granted" if people[seat]["permission"] else "off"))
+        elif seat in issued:
+            st.write(f"**{seat}** · Assigned, currently away")
+            wait = max(0, int(current.get("recovery_after", {}).get(seat, 0)-time.time()+0.999))
+            if wait:
+                st.caption(f"Recovery available in {wait}s if the seat remains absent.")
+            if st.button("Issue recovery code", key=f"replace_{room}_{seat}", disabled=bool(wait)):
+                host.send("REPLACE " + seat, room)
+            if code:
+                st.code(current["base"]+"#code="+code, language=None, wrap_lines=True)
+        else:
+            st.caption(f"{seat} · Available")
+    with st.expander("Connection diagnostics"):
+        st.text(f"Room {room}")
+        st.text(f"Guest access · {tunnel.get('state') or 'Local'}")
+        if st.button("Test connection"):
+            st.session_state.eg_diagnostics = run_diagnostics(current, network=True)
+        diag = st.session_state.get("eg_diagnostics")
+        if diag:
+            st.write("Last test · " + " / ".join(str(diag.get(k) or "Not checked") for k in ("internet","livekit_host","public_url_check")))
 
 
 def dashboard():
@@ -225,12 +283,17 @@ def dashboard():
     if (current["running"], current["editing"]) != (info["running"], info["editing"]):
         st.rerun()
     state, room = current["state"], current["room"]
-    diag = st.session_state.get("eg_diagnostics")
-    if diag is None or (current["running"] and diag.get("provider") != _saved_tunnel["provider"]):
-        diag = run_diagnostics(current, network=False)
-    _render_status_strip(current, diag)
+    local = _saved_tunnel["provider"] == "local" and base == LOCAL_BASE
+    label = "Local access only" if local else "Configured"
+    if profile != "saved" or _tunnel_load_error:
+        label = "Setup needed"
+    if current["running"]:
+        label = "Ending" if state=="closing" else "In progress" if state=="live" else "Starting"
+    if state in MESSAGES:
+        label = "Needs attention"
+    ui.title("Meetings", dt.datetime.now().strftime("%A, %d %B %Y"), status=label, tone="warn" if label in ("Setup needed","Needs attention") else "good")
     if current["editing"]:
-        st.info("Finish setup in the Meeting settings window. This page will update when you close it.")
+        st.info("Finish setup in the Meeting settings window. This page will update automatically.")
         return
     if state in MESSAGES:
         msg = MESSAGES[state]
@@ -246,106 +309,12 @@ def dashboard():
             if state != "closing" and st.button("Cancel setup"):
                 host.send("STOP", room)
                 st.rerun()
-            return
-        doc = snapshot(room)
-        remaining = max(0, int(current["expires"]-time.time()))
-        if doc is None or not remaining:
-            st.warning("Waiting for a current analyzer snapshot. Invitations are hidden.")
         else:
-            people = doc["participants"]
-            ui.notice("Observer connected", f'{room} · {remaining//60}:{remaining%60:02} remaining')
-            st.markdown(f'**{len(people)} students present** · {sum(p["permission"] is True for p in people.values())} with observation permission · {len(doc["records"])} completed windows')
-        left, right = st.columns(2)
-        left.page_link("pages/Live_Meeting.py", query_params={"room":room}, label="View live analytics", icon=":material/monitoring:")
-        if right.button("End meeting", width="stretch"):
-            st.session_state["confirm_end"] = room
-        if st.session_state.get("confirm_end") == room:
-            st.warning("End this meeting for everyone? Completed observations will remain available.")
-            yes, no = st.columns(2)
-            if yes.button("End for everyone", type="primary"):
-                host.send("STOP", room)
-                st.session_state.pop("confirm_end", None)
-                st.rerun()
-            if no.button("Keep meeting open"):
-                st.session_state.pop("confirm_end", None)
-                st.rerun()
-        if doc is None or not remaining:
-            return
-        st.subheader("Meeting invitations")
-        st.caption("Share one student link with all invited students. The instructor link is private.")
-        if current["base"] == LOCAL_BASE:
-            st.info("These invitations work only on this computer.")
-        st.link_button("Open guest page", current["base"])
-        presenter=current["codes"].get("instructor")
-        if presenter:
-            st.link_button("Enter as instructor", LOCAL_BASE+"#code="+presenter, type="primary")
-        elif st.button("Renew my instructor invitation"):
-            host.send("REPLACE instructor",room)
-        seats = [s for s in current["codes"] if s.startswith("P")]
-        issued = set(current.get("issued", []))
-        shared = current["codes"].get("shared")
-        with st.container(border=True):
-            st.markdown("**Shared student invitation**")
-            st.caption(f"{sum(s in issued for s in seats)} / {len(seats)} student seats assigned · {len(people)} currently present")
-            if shared:
-                st.code(current["base"]+"#code="+shared, language=None, wrap_lines=True)
-                st.link_button("Join on this computer", LOCAL_BASE+"#code="+shared)
-                st.caption("The same link works for each new student until all seats are assigned.")
-                if st.button("Revoke shared link"):
-                    host.send("REVOKE_SHARED",room)
-            else:
-                st.info("Shared invitation disabled.")
-            if st.button("Generate new shared link"):
-                host.send("ROTATE_SHARED",room)
-        with st.expander("Student status and private rejoin invitations"):
-            st.caption("A seat stays assigned for this meeting. For a disconnected student, wait at least 95 seconds after their last code exchange, then issue a private recovery link to that same student. Never share it with someone else.")
-            for seat in seats:
-                code = current["codes"].get(seat)
-                if seat in people:
-                    st.write(f"**{seat}** · Present · Observation " + ("granted" if people[seat]["permission"] else "not granted"))
-                elif seat in issued:
-                    st.write(f"**{seat}** · Assigned, not currently present")
-                    wait = max(0, int(current.get("recovery_after", {}).get(seat, 0)-time.time()+0.999))
-                    if wait:
-                        st.caption(f"Recovery available in {wait}s if the seat remains absent.")
-                    if st.button("Issue recovery code", key=f"replace_{room}_{seat}", disabled=bool(wait)):
-                        host.send("REPLACE " + seat, room)
-                    if code:
-                        st.code(current["base"]+"#code="+code, language=None, wrap_lines=True)
-                else:
-                    st.caption(f"{seat} · Available")
+            live(current, room)
         return
-
     if room:
-        st.caption("Last room · " + room)
-        st.page_link("pages/Live_Meeting.py", query_params={"room":room}, label="Review saved observations", icon=":material/history:")
-    with st.container(key="host_panel", border=True):
-        st.subheader("Host a meeting")
-        if profile != "saved":
-            st.write("Connect your LiveKit Cloud project to create a room. You’ll only need to enter your credentials once.")
-            if st.button("Set up LiveKit", type="primary"):
-                host.settings()
-                st.rerun()
-        else:
-            if _saved_tunnel["provider"] == "local" and base == LOCAL_BASE:
-                st.caption("Local invitations · this computer only")
-            elif _saved_tunnel["provider"] == "cloudflare_quick":
-                st.caption("Guest tunnel · Cloudflare Quick Tunnel (URL assigned automatically at start)")
-            else:
-                target_label = _saved_tunnel["domain"] or base
-                st.caption(f"Guest tunnel · {tstore.PROVIDER_LABELS[_saved_tunnel['provider']].split(' (')[0]} · {target_label}")
-            with st.form("meeting_options"):
-                seats = st.selectbox("Student seats", [2, 3, 4], help="Maximum student identities for this meeting. Instructor and observer have separate connections.")
-                minutes = st.number_input("Duration (minutes)", 1, 30, 15)
-                interval = st.number_input("Observation interval (seconds)", 15, 300, 60)
-                st.caption("10-second windows · Up to 120 completed observations. Each participant controls their own permission.")
-                if st.form_submit_button("Start meeting", type="primary", width="stretch"):
-                    host.start(seats, interval, minutes)
-                    st.rerun()
-    _render_connection_settings(current)
-    st.divider()
-    st.page_link("app_final.py", label="Review a local recording or explore the sample", icon=":material/space_dashboard:")
-    st.page_link("pages/Observed_Sessions.py", label="Browse meeting history", icon=":material/history:")
+        st.page_link("pages/Live_Meeting.py", query_params={"room":room}, label="Review last meeting", icon=":material/history:")
+    new_meeting(current)
 
 
 if info["running"] or info["editing"]:

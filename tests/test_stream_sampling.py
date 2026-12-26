@@ -154,3 +154,69 @@ def test_unprocessed_frames_discarded_after_revoke():
         assert not engine.geometry_worker.calls
         assert all(s.frame is None for s in window.model if s)
     asyncio.run(run())
+
+
+def test_bilateral_aperture_confirms_asymmetric_closure_once():
+    opened, narrowed = [.25, .30], [.03, .07]
+    eyes = [0, .1, .2, [.638, .803], [.55, .77], 0]
+    ratios = [opened]*3 + [narrowed]*2 + [opened]
+    assert timed(eyes)["sampled_blink_events"] == 0
+    result = timed(eyes, apertures=ratios)
+    assert result["sampled_blink_events"] == result["aperture_confirmed_events"] == 1
+    assert result["eye_valid_seconds"] == .5
+    # A stronger intermediate closure must not be double counted.
+    eyes[-2] = .9
+    result = timed(eyes, apertures=ratios)
+    assert result["sampled_blink_events"] == 1 and result["aperture_confirmed_events"] == 0
+
+
+@pytest.mark.parametrize("peak,ratio", [
+    ([.8,.25],[.04,.06]), ([.5,.5],[.04,.06]), ([.8,.55],[.23,.05]),
+    ([.48,.8],[.15,.21]), ([.55,.8],[0,.05]), ([.55,.8],[math.nan,.05]),
+    ([.55,.8],None),
+])
+def test_aperture_rejects_wink_noise_and_missing_values(peak, ratio):
+    opened = [.25,.30]
+    result = timed([0,0,0,peak,0], apertures=[opened]*3+[ratio,opened])
+    assert result["sampled_blink_events"] == 0
+
+
+def test_aperture_needs_contiguous_baseline_and_reopening():
+    opened, narrowed = [.25,.30], [.05,.06]
+    series = [0,0,0,[.55,.8],0]
+    ratios = [opened]*3+[narrowed,opened]
+    for options in (dict(orientations=[0,0,1,1,1]), dict(timestamps=[0,.1,.3,.4,.5]),
+                    dict(orientations=[0,0,0,0,1])):
+        assert timed(series, apertures=ratios, **options)["sampled_blink_events"] == 0
+    for index in (1,3,4):
+        damaged = ratios.copy()
+        damaged[index] = None
+        assert timed(series, apertures=damaged)["sampled_blink_events"] == 0
+    assert timed(series, apertures=ratios[:-1]+[narrowed])["sampled_blink_events"] == 0
+    with pytest.raises(ValueError):
+        timed(series, apertures=[])
+
+
+def test_camera_quality_only_for_permitted_simulcast_student(tmp_path, monkeypatch):
+    import livekit_analyzer as live
+    monkeypatch.setattr(live, "output_root", lambda _:tmp_path)
+    qualities, subscriptions = [], []
+    publication = S(sid="t", kind="video", source="camera", muted=False, subscribed=False, track=None,
+                    simulcasted=True, set_subscribed=subscriptions.append, set_video_quality=qualities.append)
+    participant = S(identity="P01", sid="s", attributes={live.FLAG:"denied"}, track_publications={"t":publication})
+    rtc = S(TrackSource=S(SOURCE_CAMERA="camera"), TrackKind=S(KIND_VIDEO="video"),
+            VideoQuality=S(VIDEO_QUALITY_HIGH=2))
+    analyzer = live.Analyzer(rtc, S(remote_participants={"P01":participant}), "fixture", 60, 120)
+    analyzer.reconcile()
+    assert not subscriptions and not qualities
+    participant.attributes[live.FLAG]="granted"
+    analyzer.reconcile()
+    analyzer.reconcile()
+    assert subscriptions == [True] and qualities == [2]
+    participant.attributes[live.FLAG]="denied"
+    analyzer.reconcile()
+    assert subscriptions == [True,False]
+    publication.simulcasted = False
+    participant.attributes[live.FLAG]="granted"
+    analyzer.reconcile()
+    assert subscriptions[-1] and qualities == [2]

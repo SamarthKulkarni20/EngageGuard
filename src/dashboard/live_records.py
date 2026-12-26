@@ -1,10 +1,12 @@
 """Read-only live-room view; fixed, explicitly approved in-room references only."""
 from src.dashboard.review_queue import build_review_queue
-from src.dashboard.final_records import FEATURES
 from src.anomaly.robust_baseline import analyze_deviations
 
+# Match the descriptors shown in Live Meeting (standalone eyeBlink* display is disabled).
+RELATIVE_FEATURES = ('jawOpen', 'browInnerUp')
 
-def summarize_room(doc,approved):
+
+def summarize_room(doc, approved):
     rows=[dict(r) for r in doc['records']]
     q=build_review_queue(rows,fraction=.20)
     ranks={r['clip_id']:r['rank'] for r in q['selected']}
@@ -25,7 +27,7 @@ def summarize_room(doc,approved):
             if last is not None and (r['capture_epoch']!=last['capture_epoch'] or gap_cur-gap_prev>doc['interval_seconds']+2):
                 sequence.append({});mapping.append(None)
             sequence.append(r['behavior'] if r['status']=='scored' else {});mapping.append(r);last=r
-        out=analyze_deviations(historical,sequence,features=FEATURES,window=30,min_observations=10,threshold=3.5,consecutive=3)
+        out=analyze_deviations(historical,sequence,features=RELATIVE_FEATURES,window=30,min_observations=10,threshold=3.5,consecutive=3)
         for r,d in zip(mapping,out['steps']):
             if r is not None:r.update(deviation_status=d['status'],deviation_features=d['sustained_features'])
         summaries[instance]=dict(reference_count=len(historical),baseline=out['baseline'])

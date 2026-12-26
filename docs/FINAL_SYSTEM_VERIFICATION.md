@@ -2,6 +2,8 @@
 
 20 December 2026 · Windows, Intel Core i5-1135G7, eight logical processors, CPU inference
 
+This report preserves the engineering and performance measurements before the interface redesign. See [frontend verification](FRONTEND_VERIFICATION.md) for current navigation, browser checks and regression counts. The former Observed sessions page is now **Session history**.
+
 ## Demonstration scope
 
 The local instructor workspace, the shared guest gateway, the real Cloud transport and the saved ngrok configuration completed isolated integration checks. Automated tests used synthetic media, authorised training fixtures and disposable records. This verifies engineering behaviour. It does not estimate student engagement accuracy, blink sensitivity or intent. No training, recalibration or checkpoint replacement took place. See [behavioural analysis](BEHAVIOURAL_ANALYSIS.md), [Guard verification](GUARD_VERIFICATION.md), [demo instructions](DEMO_INSTRUCTIONS.md) and [limitations](KNOWN_LIMITATIONS.md).
